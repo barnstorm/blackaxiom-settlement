@@ -1,0 +1,16 @@
+[package]
+name = "blackaxiom-settlement"
+version = "0.1.0"
+edition = "2021"
+description = "First BlackAxiom application: headless abstract settlement simulation (20 agents, 3 factions, 8 locations, 4 resources, 10 actions, 3 OMEN graphs) + Godot bridge"
+
+[lib]
+name = "settlement"
+
+[dependencies]
+blackaxiom-nexus = { path = "../blackaxiom-nexus" }
+blackaxiom-edict = { path = "../blackaxiom-edict" }
+blackaxiom-oracle = { path = "../blackaxiom-oracle" }
+blackaxiom-animus = { path = "../blackaxiom-animus" }
+blackaxiom-omen = { path = "../blackaxiom-omen" }
+blackaxiom-scribe = { path = "../blackaxiom-scribe" }
