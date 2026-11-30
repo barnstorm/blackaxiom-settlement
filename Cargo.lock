@@ -46,8 +46,11 @@ dependencies = [
 name = "blackaxiom-scribe"
 version = "0.1.0"
 dependencies = [
+ "blackaxiom-animus",
+ "blackaxiom-edict",
  "blackaxiom-nexus",
  "blackaxiom-omen",
+ "blackaxiom-oracle",
  "sha2",
 ]
 
