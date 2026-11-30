@@ -1,5 +1,7 @@
 # BlackAxiom Settlement
 
+**What it is for.** One reference simulation that runs all the engines together. It is an example of use, not the limit of what the engines model. How the packages divide the work: [BlackAxiom architecture](https://github.com/barnstorm/blackaxiom-nexus/blob/main/ARCHITECTURE.md).
+
 Headless integrated reference simulation combining all six BlackAxiom packages (`NEXUS` + `EDICT` + `ORACLE` + `ANIMUS` + `OMEN` + `SCRIBE`):
 
 - **20** autonomous agents (`ANIMUS` + `ORACLE` Utility AI)
