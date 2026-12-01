@@ -423,7 +423,7 @@ impl SettlementSim {
                 tick: next_tick,
                 source: "edict".into(),
                 confidence: 1000,
-                expiry_tick: None,
+                expiry_tick: None, evidence: nexus::Value::Null
             });
 
             // Build candidate actions from the 10 action types and score with ORACLE UtilityEvaluator
