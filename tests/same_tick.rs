@@ -104,10 +104,6 @@ impl nexus::DecisionCollector for Shared {
     }
 }
 
-fn resume_through_hook(world: &mut World) {
-    let _ = world;
-}
-
 fn setup() -> (World, AnimusKernel) {
     let mut content = Content::new();
     content.add_resource("example:food").unwrap();

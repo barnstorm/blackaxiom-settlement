@@ -20,17 +20,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blackaxiom-link"
-version = "0.1.0"
-dependencies = [
- "blackaxiom-animus",
- "blackaxiom-edict",
- "blackaxiom-nexus",
- "blackaxiom-omen",
- "blackaxiom-oracle",
-]
-
-[[package]]
 name = "blackaxiom-nexus"
 version = "0.1.0"
 dependencies = [
@@ -54,19 +43,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blackaxiom-scribe"
-version = "0.1.0"
-dependencies = [
- "blackaxiom-animus",
- "blackaxiom-edict",
- "blackaxiom-link",
- "blackaxiom-nexus",
- "blackaxiom-omen",
- "blackaxiom-oracle",
- "sha2",
-]
-
-[[package]]
 name = "blackaxiom-settlement"
 version = "0.1.0"
 dependencies = [
@@ -75,7 +51,6 @@ dependencies = [
  "blackaxiom-nexus",
  "blackaxiom-omen",
  "blackaxiom-oracle",
- "blackaxiom-scribe",
 ]
 
 [[package]]

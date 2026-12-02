@@ -358,13 +358,23 @@ impl SettlementSim {
         })
     }
 
-    /// Hot-loads a SCRIBE-compiled binary `.cngb` package into OMEN against the live EDICT world.
-    pub fn load_cngb(&mut self, path: &str) -> Result<()> {
-        let bytes = std::fs::read(path)
+    /// Hot-loads a narrative into OMEN against the live EDICT world: the readable content pack a host reads
+    /// (what `omen::load::content_pack` loads; SCRIBE's `.cngpack.json` export). No editor code takes part.
+    pub fn load_pack(&mut self, path: &str) -> Result<()> {
+        let text = std::fs::read_to_string(path)
             .map_err(|e| nexus::NexusError::new(nexus::ErrorCode::UnknownReference, format!("read {path}: {e}")))?;
-        let pkg = scribe::PortablePackage::decode_binary(&bytes)?;
-        let pack = pkg.lower_to_omen()?;
+        let pack = omen::load::content_pack(&nexus::json::parse(&text)?)?;
+        self.load_omen_pack(pack)
+    }
+
+    /// The name hosts know (kept so no host changes): the file is the readable pack, not a binary.
+    pub fn load_cngb(&mut self, path: &str) -> Result<()> {
+        self.load_pack(path)
+    }
+
+    fn load_omen_pack(&mut self, pack: omen::ContentPack) -> Result<()> {
         let caps = EdictWorldView(&self.world).capabilities();
+        let pack_hash = omen::OmenDomain::validate_content(&pack).manifest_hash;
         let mut omen = OmenDomain::create_domain(DomainConfig::new("settlement_omen", "settlement", self.seed), pack, &caps)?;
         let mut graph_instances = BTreeMap::new();
         let gids: Vec<String> = omen.content.graphs.keys().cloned().collect();
@@ -373,7 +383,7 @@ impl SettlementSim {
             graph_instances.insert(gid, iid);
         }
         omen.process_epoch(&EdictWorldView(&self.world), 32)?;
-        self.pack_hash = pkg.package_hash;
+        self.pack_hash = pack_hash;
         self.omen = omen;
         self.graph_instances = graph_instances;
         Ok(())
