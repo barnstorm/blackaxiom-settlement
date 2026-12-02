@@ -274,11 +274,12 @@ fn d30_edict_phase6_decision_hook_integration() {
         util: UtilityEvaluator,
     }
     impl edict::DecisionHook for OracleEdictHook {
-        fn collect(&mut self, view: &edict::state::State, tick: i64, budget: usize) -> Result<Vec<edict::AutonomousIntent>> {
+        fn collect(&mut self, view: &dyn nexus::Provider, observer: &nexus::Observer, tick: i64, budget: usize) -> Result<Vec<edict::AutonomousIntent>> {
             if tick != 2 {
                 return Ok(vec![]);
             }
-            let bal = view.accounts.get("acct:1").map_or(0, |a| a.balance("example:food"));
+            let page = view.query_at(None, &Value::map([("kind", "balance".into()), ("account", s("acct:1")), ("resource", s("example:food"))]), observer)?;
+            let bal = page.items[0].get("available").and_then(Value::as_int).unwrap_or(0);
             let cands = vec![
                 UtilityCandidate {
                     id: "core:consume".into(),
