@@ -7,7 +7,6 @@ name = "blackaxiom-animus"
 version = "0.1.0"
 dependencies = [
  "blackaxiom-nexus",
- "blackaxiom-oracle",
  "sha2",
 ]
 

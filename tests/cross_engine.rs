@@ -8,7 +8,7 @@ use oracle::algorithms::*;
 use oracle::protocol::*;
 use oracle::runtime::DecisionRuntime;
 use omen::logic::CondExpr;
-use omen::provider::{ProviderWorldEvent, ReferenceNarrativeWorld, WorldView};
+use omen::provider::{ReferenceNarrativeWorld, WorldView};
 use omen::scenario;
 use omen::{ContentPack, DomainConfig, GraphDef, NarrativeEffect, NodeDef, NodeKind, OmenDomain, OutcomeDef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,7 +105,7 @@ fn phase4_autonomous_loop_edict_oracle_animus() {
     assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3);
 
     // Step D: Deliver committed outcome back to ANIMUS -> hunger drops by 650 (800 -> 150)
-    let epoch = kernel.fidelity.leases["person:1"].epoch;
+    let epoch = kernel.fidelity.leases.current("person:1").unwrap().epoch;
     kernel.submit_intent(ActionIntent {
         intent_id: "eat:1".into(),
         agent_id: "person:1".into(),
@@ -175,13 +175,8 @@ fn at43_edict_world_adapter_integration() {
         fn fact(&self, key: &str) -> Option<Value> {
             self.0.state().rec("facts", key).and_then(|r| r.get("value")).cloned()
         }
-        fn events_since(&self, after_cursor: u64) -> Vec<ProviderWorldEvent> {
-            self.0
-                .events()
-                .iter()
-                .filter(|e| e.sequence > after_cursor)
-                .map(|e| ProviderWorldEvent { sequence: e.sequence, tick: e.tick, event_type: e.event_type.clone(), payload: e.payload.clone() })
-                .collect()
+        fn events_since(&self, after_cursor: u64) -> Vec<nexus::Event> {
+            self.0.events().iter().filter(|e| e.sequence > after_cursor).cloned().collect()
         }
     }
 

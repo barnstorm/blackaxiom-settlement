@@ -6,11 +6,11 @@ use animus::beliefs::Observation;
 use animus::{ActionIntent, ActionOutcome, AgentRecord, AnimusKernel, CollectiveAgent, IntentStatus, KernelConfig};
 use edict::{Content, World, WorldConfig};
 use nexus::{
-    Barrier, ComponentCheckpoint, CoordinatedCheckpoint, Coordinator, CoordinatorLimits, Frontier,
+    Barrier, ComponentCheckpoint, CoordinatedCheckpoint, Coordinator, CoordinatorLimits, Event, Frontier,
     Intent, Observer, Revision, Result, Status, Tick, TxDecision, Value,
 };
 use omen::logic::{CondExpr, TriBool};
-use omen::provider::{ProviderWorldEvent, WorldView};
+use omen::provider::WorldView;
 use omen::{
     ContentPack, ControlPolicy, DomainConfig, GraphDef, NarrativeEffect, NodeDef, NodeKind,
     ObligationDef, ObligationStatus, OmenDomain, OutcomeDef, RoleDef,
@@ -130,13 +130,9 @@ impl<'a> WorldView for EdictWorldView<'a> {
     fn fact(&self, key: &str) -> Option<Value> {
         self.0.state().rec("facts", key).and_then(|r| r.get("value")).cloned()
     }
-    fn events_since(&self, after_cursor: u64) -> Vec<ProviderWorldEvent> {
-        self.0
-            .events()
-            .iter()
-            .filter(|e| e.sequence > after_cursor)
-            .map(|e| ProviderWorldEvent { sequence: e.sequence, tick: e.tick, event_type: e.event_type.clone(), payload: e.payload.clone() })
-            .collect()
+    fn events_since(&self, after_cursor: u64) -> Vec<Event> {
+        // The world's committed events as they are: one event type for every part (rule 2).
+        self.0.events().iter().filter(|e| e.sequence > after_cursor).cloned().collect()
     }
 }
 
@@ -528,7 +524,7 @@ impl SettlementSim {
                     }
                 }
                 if let Some((need, delta)) = need_sat {
-                    let epoch = self.animus.fidelity.leases[&pid].epoch;
+                    let epoch = self.animus.fidelity.leases.current(&pid).map_or(1, |l| l.epoch);
                     let _ = self.animus.submit_intent(ActionIntent {
                         intent_id: intent.operation_id.clone(),
                         agent_id: pid.clone(),
