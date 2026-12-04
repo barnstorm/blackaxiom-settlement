@@ -40,7 +40,7 @@ fn phase4_autonomous_loop_edict_oracle_animus() {
         action_type: ty.into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: p,
     };
@@ -191,7 +191,7 @@ fn at43_edict_world_adapter_integration() {
         action_type: ty.into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: p,
     };
@@ -249,13 +249,14 @@ fn at43_edict_world_adapter_integration() {
         action_type: "core:suspend_instance".into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: Value::map([("instance_id", s(&inst_id))]),
     };
-    nexus::conformance::check_submission_contract(&mut conf_dom, &intent).unwrap();
-    nexus::conformance::check_stale_cursor(&conf_dom).unwrap();
-    nexus::conformance::check_filtered_cursor(&conf_dom, "secret").unwrap();
+    nexus::conformance::check_submission_contract(&mut conf_dom, nexus::journal::NARRATIVE, &intent).unwrap();
+    nexus::conformance::check_stale_cursor(&conf_dom, nexus::journal::NARRATIVE).unwrap();
+    nexus::conformance::check_filtered_cursor(&conf_dom, nexus::journal::NARRATIVE, "secret").unwrap();
+    nexus::conformance::check_scope_and_through(&conf_dom, nexus::journal::NARRATIVE).unwrap();
 }
 
 // -----------------------------------------------------------------------------------------------------------
@@ -315,7 +316,7 @@ fn d30_edict_phase6_decision_hook_integration() {
         action_type: ty.into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: p,
     };
@@ -340,17 +341,18 @@ fn d30_edict_phase6_decision_hook_integration() {
         action_type: "decision.begin".into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: Value::map([
             ("provider_id", "native:utility".into()),
             ("context", DecisionContext::new("job:conformance", "agent:1", DecisionStage::ActionSelection, 1, 1).to_value()),
         ]),
     };
-    nexus::conformance::check_submission_contract(&mut rt, &intent).unwrap();
+    nexus::conformance::check_submission_contract(&mut rt, nexus::journal::DECISION, &intent).unwrap();
     let began = nexus::Provider::status(&rt, "oracle:op:1").unwrap();
     assert_eq!(began.external_task_id.as_deref(), Some("job:conformance"), "{began:?}");
     assert_eq!(nexus::Provider::submit(&mut rt, &nexus::Intent { operation_id: "oracle:op:2".into(), action_type: "oracle:ping".into(), ..intent.clone() }).unwrap().status, nexus::Status::Rejected);
-    nexus::conformance::check_stale_cursor(&rt).unwrap();
-    nexus::conformance::check_filtered_cursor(&rt, "restricted").unwrap();
+    nexus::conformance::check_stale_cursor(&rt, nexus::journal::DECISION).unwrap();
+    nexus::conformance::check_filtered_cursor(&rt, nexus::journal::DECISION, "restricted").unwrap();
+    nexus::conformance::check_scope_and_through(&rt, nexus::journal::DECISION).unwrap();
 }

@@ -11,7 +11,7 @@ use oracle::algorithms::GoapState;
 use std::collections::BTreeSet;
 
 fn cmd(id: &str, ty: &str, p: Value) -> Intent {
-    Intent { operation_id: id.into(), issuer_id: "host".into(), actor_ref: None, action_type: ty.into(), schema_version: 1, effective_tick: None, expected_revision: None, execution_epoch: None, parameters: p }
+    Intent { operation_id: id.into(), issuer_id: "host".into(), actor_ref: None, action_type: ty.into(), schema_version: 1, effective_tick: None, expected_revisions: Default::default(), execution_epoch: None, parameters: p }
 }
 
 fn eat_action() -> AgentActionDef {
