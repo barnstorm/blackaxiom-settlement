@@ -194,3 +194,63 @@ fn one_development_s_committed_outcome_opens_another_through_the_world() {
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------ OM-04.T2 (AT-09 across instances)
+
+/// Two instances hold one exclusion key between them (spec 12; AT-09, here across instances): both are eligible
+/// on the same shortage; the one first in instance order selects and holds the key while its request is open,
+/// and the other is left for later. When the world's answer resolves the first, the key is released and the
+/// other selects at that tick's B5. Each asks the world once.
+#[test]
+fn a_development_deferred_by_an_exclusion_key_another_holds_is_selected_when_it_is_released() {
+    const KEY: &str = "example:relief_effort";
+    let mut world = edict_world(&["person:1", "person:2"]);
+    let mut pack = ContentPack::new("example:developments", "1");
+    pack.add_graph(relief("example:local_relief", Some(KEY)));
+    let mut dom = domain(&world, "one_key", pack);
+    let first = dom.instantiate_graph("example:local_relief", BTreeMap::new(), "start:1").unwrap();
+    let second = dom.instantiate_graph("example:local_relief", BTreeMap::new(), "start:2").unwrap();
+    assert!(first < second, "instance ids follow the order of creation");
+    let mut comp = composition(&world, &dom, None);
+    world.submit_command(&cmd("host:shortage", "core:emit", Value::map([("event_type", s("example:shortage"))]))).unwrap();
+
+    // Tick 1: both are eligible; the lower instance id selects (spec 15.2) and holds the key; the other waits.
+    let rep = step(&mut comp, &mut world, &mut dom, 1);
+    let epoch = rep.narrative_epoch.as_ref().unwrap();
+    assert_eq!((int(epoch, "occurrences_selected"), int(epoch, "requests_created")), (1, 1), "{epoch:?}");
+    let occ1 = occurrence(&dom, &first, "example:dispatch_relief");
+    assert_eq!(occ1.status, OccurrenceStatus::Active);
+    assert_eq!(dom.reservations.get(KEY).map(String::as_str), Some(occ1.occurrence_id.as_str()), "the key is held by the occurrence that selected");
+    assert!(dom.instances[&second].occurrences.is_empty(), "the second instance is deferred: the key is reserved");
+    let (request1, operation1, sent1) = queued(&rep, &world);
+    assert_eq!(request1, occ1.request_ids[0]);
+    assert_eq!((sent1.action_type.as_str(), sent1.effective_tick), ("core:emit", Some(2)));
+
+    // Tick 2: the world commits the first relief; the key is released at B4; the second selects at B5.
+    let before = world.events().len();
+    let rep = step(&mut comp, &mut world, &mut dom, 2);
+    assert_eq!(committed(&world, before, "example:relief_sent").tick, 2);
+    assert_eq!(world.command_status(&operation1).unwrap().status, Status::Completed);
+    assert_eq!(occurrence(&dom, &first, "example:dispatch_relief").outcome_id.as_deref(), Some("sent"));
+    assert_eq!(dom.instances[&first].status, InstanceStatus::Resolved);
+    let occ2 = occurrence(&dom, &second, "example:dispatch_relief");
+    assert_eq!((occ2.status, occ2.selected_tick), (OccurrenceStatus::Active, 2), "selected once the key was released");
+    assert_eq!(dom.reservations.get(KEY).map(String::as_str), Some(occ2.occurrence_id.as_str()), "the key passes to the second");
+    let (request2, operation2, sent2) = queued(&rep, &world);
+    assert_eq!(request2, occ2.request_ids[0]);
+    assert_eq!((sent2.action_type.as_str(), sent2.effective_tick), ("core:emit", Some(3)));
+
+    // Tick 3: the second's relief commits; nothing was asked twice.
+    let before = world.events().len();
+    step(&mut comp, &mut world, &mut dom, 3);
+    assert_eq!(committed(&world, before, "example:relief_sent").tick, 3);
+    assert_eq!(world.command_status(&operation2).unwrap().status, Status::Completed);
+    assert_eq!(dom.instances[&second].status, InstanceStatus::Resolved);
+    assert!(dom.reservations.is_empty());
+    for inst in [&first, &second] {
+        assert_eq!(dom.instances[inst].occurrences.len(), 1, "{inst}: one occurrence, one request");
+    }
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "example:relief_sent").count(), 2, "one relief per instance, neither duplicated");
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
