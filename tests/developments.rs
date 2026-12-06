@@ -8,9 +8,10 @@
 //! returns at the B4 after the world commits it.
 
 use edict::{Content, World, WorldConfig};
-use nexus::{Composition, Event, Intent, Observer, Provider, Slots, Status, TickReport, Value};
+use nexus::contract::{DecisionCollector, InterventionClass, InterventionDecision, NarrativeRequest};
+use nexus::{Composition, ErrorCode, Event, Intent, NarrativeRunner, Observer, Provider, Receipt, Result, Slots, Status, Tick, TickReport, Value};
 use omen::logic::{CondExpr, TriBool};
-use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef};
+use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef, RoleDef};
 use omen::{DomainConfig, InstanceStatus, Occurrence, OccurrenceStatus, OmenDomain, RequestStatus};
 use std::collections::BTreeMap;
 
@@ -127,6 +128,28 @@ fn relief_noticed() -> GraphDef {
         order: Some(1),
         effects: vec![NarrativeEffect::EstablishAssertion { proposition: "example:relief_under_way".into(), perspective: "settlement".into() }],
     }];
+    g.add_node(n);
+    g
+}
+
+/// On `example:review_requested`, whoever fills `example:witness` is asked to testify: a world action naming the
+/// actor who fills the role (the request carries `actor_id`), given when the world does it, withheld when it does not.
+fn testimony() -> GraphDef {
+    let mut g = GraphDef::new("example:testimony", 1);
+    g.add_role(RoleDef::dynamic("example:witness", "individual"));
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:testify".into(), outcome_id: "given".into() };
+    let mut n = NodeDef::new("example:testify", "arc", NodeKind::WorldAction);
+    n.roles = vec!["example:witness".into()];
+    n.eligibility = CondExpr::EventOccurred { event_type: "example:review_requested".into() };
+    n.start_effects = vec![NarrativeEffect::RequestWorldAction {
+        action_type: "core:emit".into(),
+        actor_role: Some("example:witness".into()),
+        parameters: Value::map([("event_type", s("example:testified"))]),
+    }];
+    n.outcomes = vec![
+        OutcomeDef { id: "given".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] },
+        OutcomeDef { id: "withheld".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
+    ];
     g.add_node(n);
     g
 }
@@ -251,6 +274,114 @@ fn a_development_deferred_by_an_exclusion_key_another_holds_is_selected_when_it_
         assert_eq!(dom.instances[inst].occurrences.len(), 1, "{inst}: one occurrence, one request");
     }
     assert_eq!(world.events().iter().filter(|e| e.event_type == "example:relief_sent").count(), 2, "one relief per instance, neither duplicated");
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
+
+// ------------------------------------------------------------------------------------------------------ OM-04.T2, NEXUS §14
+
+/// The host's decision code in the agency slot: it answers a narrative request as told and decides nothing else.
+struct Decider {
+    answer: InterventionDecision,
+    asked: Vec<NarrativeRequest>,
+}
+
+impl DecisionCollector for Decider {
+    fn collect_decisions(&mut self, _tx_id: &str, _tick: Tick, _world: &dyn Provider, _observer: &Observer, _budget: usize) -> Result<Vec<Intent>> {
+        Ok(Vec::new())
+    }
+    fn commit_decisions(&mut self, _tx_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn abort_decisions(&mut self, _tx_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn observe_events(&mut self, _events: &[Event]) -> Result<()> {
+        Ok(())
+    }
+    fn apply_outcome(&mut self, _receipt: &Receipt) -> Result<()> {
+        Ok(())
+    }
+    fn narrative_request(&mut self, req: &NarrativeRequest) -> Result<InterventionDecision> {
+        self.asked.push(req.clone());
+        Ok(self.answer.clone())
+    }
+}
+
+/// A narrative request naming an actor reaches the world only through that actor's decision authority (NEXUS §14;
+/// AUTH-003, AUTH-004; rule 3). OMEN's node names its witness. A collector that refuses is asked, and the occurrence
+/// is told `failed`, with nothing submitted to EDICT; one that accepts lets the intent through under the actor's
+/// reference, and the world's answer resolves the occurrence.
+#[test]
+fn a_narrative_request_naming_an_actor_reaches_the_world_only_through_the_actor_s_decision_authority() {
+    let mut pack = ContentPack::new("example:developments", "1");
+    pack.add_graph(testimony());
+    let start = |world: &mut World, dom: &mut OmenDomain| -> String {
+        world.submit_command(&cmd("host:review", "core:emit", Value::map([("event_type", s("example:review_requested"))]))).unwrap();
+        dom.instantiate_graph("example:testimony", BTreeMap::new(), "start:1").unwrap()
+    };
+
+    // Refused.
+    let mut world = edict_world(&["person:1", "person:2"]);
+    let mut dom = domain(&world, "actor", pack.clone());
+    let inst = start(&mut world, &mut dom);
+    let mut comp = composition(&world, &dom, Some("host:decider"));
+    let mut decider = Decider { answer: InterventionDecision::Refuse { reason: "WITNESS_REFUSES".into() }, asked: Vec::new() };
+    let rep = comp.step_tick(&mut world, Some(&mut decider), Some(&mut dom), &Observer::unrestricted("host"), 1, 100).unwrap();
+    assert_eq!(decider.asked.len(), 1, "only the request naming an actor is asked");
+    let req = &decider.asked[0];
+    assert_eq!(
+        (req.class, req.actor_id.as_deref(), req.graph_id.as_str(), req.action_type.as_str()),
+        (InterventionClass::RequestMotivation, Some("person:1"), "example:testimony", "core:emit"),
+        "{req:?}"
+    );
+    assert_eq!(req.parameters.get("event_type"), Some(&s("example:testified")));
+    assert_eq!(rep.routed_requests.len(), 1, "{:?}", rep.routed_requests);
+    assert_eq!((text(&rep.routed_requests[0], "request_id"), rep.routed_requests[0].get("outcome")), (req.request_id.as_str(), Some(&s("refused:WITNESS_REFUSES"))));
+    // The world was not asked: no receipt, no command, no event.
+    let op = format!("{SESSION}:request:{}", req.request_id);
+    assert_eq!(world.command_status(&op).unwrap_err().code, ErrorCode::UnknownReference, "nothing was submitted to EDICT");
+    assert!(!world.command_log().iter().any(|i| i.action_type == "core:emit" && i.parameters.get("event_type") == Some(&s("example:testified"))));
+    assert!(!world.events().iter().any(|e| e.event_type == "example:testified"));
+    // The occurrence is told it failed, and why; the development is not over.
+    let occ = occurrence(&dom, &inst, "example:testify");
+    assert_eq!((occ.status, occ.outcome_id.as_deref()), (OccurrenceStatus::Failed, Some("withheld")));
+    let out = &dom.outbox[&req.request_id];
+    assert_eq!(out.status, RequestStatus::Failed);
+    assert_eq!(out.result_payload.get("code"), Some(&s("WITNESS_REFUSES")));
+    assert_eq!(dom.instances[&inst].status, InstanceStatus::Running);
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+
+    // Accepted: the intent reaches EDICT under the actor's reference.
+    let mut world = edict_world(&["person:1", "person:2"]);
+    let mut dom = domain(&world, "actor", pack.clone());
+    let inst = start(&mut world, &mut dom);
+    let mut comp = composition(&world, &dom, Some("host:decider"));
+    let mut decider = Decider { answer: InterventionDecision::Accept, asked: Vec::new() };
+    let rep = comp.step_tick(&mut world, Some(&mut decider), Some(&mut dom), &Observer::unrestricted("host"), 1, 100).unwrap();
+    assert_eq!(decider.asked.len(), 1);
+    let (request, op, sent) = queued(&rep, &world);
+    assert_eq!(request, decider.asked[0].request_id);
+    assert_eq!(
+        (sent.actor_ref.as_deref(), sent.issuer_id.as_str(), sent.action_type.as_str(), sent.effective_tick),
+        (Some("person:1"), format!("{SESSION}:narrative").as_str(), "core:emit", Some(2)),
+        "the intent reaches EDICT under the actor's reference"
+    );
+    assert_eq!(sent.parameters.get("event_type"), Some(&s("example:testified")));
+    assert_eq!(world.command_status(&op).unwrap().status, Status::Queued);
+    assert!(!world.events().iter().any(|e| e.event_type == "example:testified"), "the world has not committed it yet");
+    assert_eq!(occurrence(&dom, &inst, "example:testify").status, OccurrenceStatus::Active, "waiting on the world");
+
+    // Tick 2: the world commits the testimony by that actor; the occurrence resolves on the answer.
+    let before = world.events().len();
+    step(&mut comp, &mut world, &mut dom, 2);
+    let testified = committed(&world, before, "example:testified");
+    assert_eq!((testified.tick, testified.actor_id.as_deref()), (2, Some("person:1")));
+    assert_eq!(world.command_status(&op).unwrap().status, Status::Completed);
+    let occ = occurrence(&dom, &inst, "example:testify");
+    assert_eq!((occ.status, occ.outcome_id.as_deref()), (OccurrenceStatus::Resolved, Some("given")));
+    assert_eq!(dom.instances[&inst].status, InstanceStatus::Resolved);
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
