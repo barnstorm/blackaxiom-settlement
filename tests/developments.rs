@@ -11,7 +11,7 @@ use edict::{Content, World, WorldConfig};
 use nexus::contract::{DecisionCollector, InterventionClass, InterventionDecision, NarrativeRequest};
 use nexus::{Composition, ErrorCode, Event, Intent, NarrativeRunner, Observer, Provider, Receipt, Result, Slots, Status, Tick, TickReport, Value};
 use omen::logic::{CondExpr, TriBool};
-use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef, RoleDef, RoleHold};
+use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef, RoleDef, RoleHold, RoleMode};
 use omen::{DomainConfig, InstanceStatus, Occurrence, OccurrenceStatus, OmenDomain, RequestStatus};
 use std::collections::BTreeMap;
 
@@ -170,6 +170,33 @@ fn trial() -> GraphDef {
     hearing.start_effects = vec![NarrativeEffect::RequestHostTask { task_type: "example:hold_hearing".into(), parameters: Value::map([]) }];
     hearing.outcomes = vec![OutcomeDef { id: "heard".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] }];
     g.add_node(hearing);
+    g
+}
+
+/// A review opened by whoever the context names as reviewer (spec 11: a context role resolves the value supplied
+/// at instance creation), once the world says that reviewer is there. A second node waits for
+/// `example:review_requested` itself.
+fn review() -> GraphDef {
+    let mut g = GraphDef::new("example:review", 1);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:open_review".into(), outcome_id: "opened".into() };
+    let mut reviewer = RoleDef::dynamic("example:reviewer", "individual");
+    reviewer.mode = RoleMode::Context("reviewer_id".into());
+    reviewer.replacement_allowed = false;
+    g.add_role(reviewer);
+    let mut open = NodeDef::new("example:open_review", "arc", NodeKind::Observe);
+    open.roles = vec!["example:reviewer".into()];
+    open.eligibility = CondExpr::EntityAvailable { role: "example:reviewer".into() };
+    open.outcomes = vec![OutcomeDef {
+        id: "opened".into(),
+        when: CondExpr::Lit(TriBool::True),
+        order: Some(1),
+        effects: vec![NarrativeEffect::EstablishAssertion { proposition: "example:case_open".into(), perspective: "institution".into() }],
+    }];
+    g.add_node(open);
+    let mut on_request = NodeDef::new("example:await_request", "arc", NodeKind::Narrative);
+    on_request.eligibility = CondExpr::EventOccurred { event_type: "example:review_requested".into() };
+    on_request.outcomes = vec![OutcomeDef { id: "seen".into(), when: CondExpr::Lit(TriBool::True), order: Some(1), effects: vec![] }];
+    g.add_node(on_request);
     g
 }
 
@@ -499,6 +526,82 @@ fn a_hold_om_en_requests_is_admitted_by_edict_and_refuses_the_named_operation() 
     assert_eq!(world.state().rec("individuals", "person:1").unwrap().get("status"), Some(&s("inactive")));
     assert_eq!(world.events().iter().filter(|e| e.event_type == "hold.placed").count(), 1, "the hold was asked for once");
     assert_eq!(world.state().rec("holds", &hold_id).unwrap().get("status"), Some(&s("released")), "and stays released");
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
+
+// ------------------------------------------------------------------------------------------------------ OM-01.T1 (by the host's input; D5)
+
+/// A host starts a graph with its context when the world changes (OMEN §22.1: instantiation is an input; §7.2: the
+/// instance carries its context; D5: which template applies is the host's answer, not OMEN's choice). After a
+/// tick whose B4 delivers `example:review_requested`, the host starts `example:review` naming the reviewer; at the
+/// next tick's B5 the context role is bound to that entity, as the world answers for it, and the first node is
+/// selected.
+///
+/// An instance is evaluated against its initial frontier (OMEN §9.3: "Triggers request evaluation; they do not
+/// establish truth. ... Evaluate a new instance against its initial frontier."): `process_epoch` reads the world's
+/// events after the narrative's cursor and fills the instances that exist, so an instance is not given the events
+/// committed before it existed. The graph a host starts on seeing an event is therefore judged against the world as
+/// the change left it, not against the event itself; the second node of the fixture, which waits for the event,
+/// shows that.
+#[test]
+fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
+    let mut pack = ContentPack::new("example:developments", "1");
+    pack.add_graph(review());
+    let mut world = edict_world(&["person:1", "person:2"]);
+    let mut dom = domain(&world, "context", pack);
+    let mut comp = composition(&world, &dom, None);
+    world.submit_command(&cmd("host:review", "core:emit", Value::map([("event_type", s("example:review_requested"))]))).unwrap();
+
+    // Tick 1: B4 delivers the request; with no instance there is nothing to evaluate.
+    let rep = step(&mut comp, &mut world, &mut dom, 1);
+    let requested = rep.world_events.iter().find(|e| e.event_type == "example:review_requested").expect("B4 delivers the event committed at tick 1");
+    assert_eq!(requested.tick, 1);
+    assert!(dom.instances.is_empty());
+    assert_eq!(int(rep.narrative_epoch.as_ref().unwrap(), "occurrences_selected"), 0);
+    assert!(rep.routed_requests.is_empty());
+
+    // The host, on seeing the change, starts the applicable graph with its context: who reviews.
+    let context = BTreeMap::from([("reviewer_id".to_string(), s("person:2"))]);
+    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:1", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(context.clone()))])).unwrap();
+    assert_eq!(r.status, Status::Completed);
+    let inst = r.message.clone();
+    assert!(dom.instances.contains_key(&inst));
+    assert_eq!((dom.instances[&inst].graph_id.as_str(), dom.instances[&inst].context.clone()), ("example:review", context));
+
+    // Tick 2: B5 binds the context role to the entity the context named, as the world says it is there, and
+    // selects the first node; an observation asks nothing of the world.
+    let rep = step(&mut comp, &mut world, &mut dom, 2);
+    let epoch = rep.narrative_epoch.as_ref().unwrap();
+    assert_eq!(int(epoch, "occurrences_selected"), 1, "{epoch:?}");
+    assert_eq!(dom.instances[&inst].bindings["example:reviewer"].entities, vec!["person:2".to_string()], "the context role is bound to the context's entity");
+    let occ = occurrence(&dom, &inst, "example:open_review");
+    assert_eq!((occ.status, occ.selected_tick, occ.outcome_id.as_deref()), (OccurrenceStatus::Resolved, 2, Some("opened")));
+    assert_eq!(dom.instances[&inst].status, InstanceStatus::Resolved);
+    assert!(dom.instances[&inst].assertions.values().any(|x| x.proposition == "example:case_open" && x.active));
+    assert!(rep.routed_requests.is_empty(), "{:?}", rep.routed_requests);
+    // The event that moved the host was committed before the instance existed: it does not reach the instance.
+    let trace = dom.explain_selection(&occ.occurrence_id).unwrap();
+    assert!(trace.deferred_reasons.contains(&("example:await_request".to_string(), "ELIGIBILITY_FALSE".to_string())), "{:?}", trace.deferred_reasons);
+
+    // The context says who; the world says whether they are there. A context naming someone the world does not
+    // hold binds nothing and selects nothing, and the epoch says why.
+    let nobody_context = BTreeMap::from([("reviewer_id".to_string(), s("person:nobody"))]);
+    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:2", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(nobody_context))])).unwrap();
+    let nobody = r.message.clone();
+    let rep = step(&mut comp, &mut world, &mut dom, 3);
+    let epoch = rep.narrative_epoch.as_ref().unwrap();
+    assert_eq!(int(epoch, "occurrences_selected"), 0, "{epoch:?}");
+    assert!(dom.instances[&nobody].bindings.is_empty() && dom.instances[&nobody].occurrences.is_empty());
+    let reasons: Vec<String> = epoch
+        .get("deferred")
+        .and_then(Value::as_list)
+        .unwrap()
+        .iter()
+        .filter(|d| d.get("instance_id").and_then(Value::as_str) == Some(nobody.as_str()) && d.get("node_id").and_then(Value::as_str) == Some("example:open_review"))
+        .map(|d| d.get("reason").and_then(Value::as_str).unwrap_or("").to_string())
+        .collect();
+    assert_eq!(reasons, vec!["BINDING_UNAVAILABLE: context role example:reviewer entity person:nobody unavailable".to_string()], "the world's answer, not the context's, binds the role");
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
