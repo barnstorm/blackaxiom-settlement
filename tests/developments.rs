@@ -11,7 +11,7 @@ use edict::{Content, World, WorldConfig};
 use nexus::contract::{DecisionCollector, InterventionClass, InterventionDecision, NarrativeRequest};
 use nexus::{Composition, ErrorCode, Event, Intent, NarrativeRunner, Observer, Provider, Receipt, Result, Slots, Status, Tick, TickReport, Value};
 use omen::logic::{CondExpr, TriBool};
-use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef, RoleDef};
+use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, OutcomeDef, RoleDef, RoleHold};
 use omen::{DomainConfig, InstanceStatus, Occurrence, OccurrenceStatus, OmenDomain, RequestStatus};
 use std::collections::BTreeMap;
 
@@ -151,6 +151,25 @@ fn testimony() -> GraphDef {
         OutcomeDef { id: "withheld".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
     ];
     g.add_node(n);
+    g
+}
+
+/// The reference trial (OMEN `tests/role_holds.rs`): the witness must testify, so the role asks the world to hold
+/// whoever fills it against `core:deactivate_individual`; the hearing itself is the host's task.
+fn trial() -> GraphDef {
+    let mut g = GraphDef::new("example:trial", 1);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:hearing".into(), outcome_id: "heard".into() };
+    let mut witness = RoleDef::dynamic("example:witness", "individual");
+    witness.hold = Some(RoleHold { refuses: vec!["core:deactivate_individual".into()], reason: "must testify".into() });
+    g.add_role(witness);
+    let mut clerk = RoleDef::dynamic("example:clerk", "individual");
+    clerk.distinct_from = vec!["example:witness".into()];
+    g.add_role(clerk);
+    let mut hearing = NodeDef::new("example:hearing", "arc", NodeKind::HostTask);
+    hearing.roles = vec!["example:witness".into(), "example:clerk".into()];
+    hearing.start_effects = vec![NarrativeEffect::RequestHostTask { task_type: "example:hold_hearing".into(), parameters: Value::map([]) }];
+    hearing.outcomes = vec![OutcomeDef { id: "heard".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] }];
+    g.add_node(hearing);
     g
 }
 
@@ -382,6 +401,104 @@ fn a_narrative_request_naming_an_actor_reaches_the_world_only_through_the_actor_
     let occ = occurrence(&dom, &inst, "example:testify");
     assert_eq!((occ.status, occ.outcome_id.as_deref()), (OccurrenceStatus::Resolved, Some("given")));
     assert_eq!(dom.instances[&inst].status, InstanceStatus::Resolved);
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
+
+// ------------------------------------------------------------------------------------------------------ OM-04.T2 (EDICT half), OMEN §11.2
+
+/// A role's hold is a request the world answers (OMEN §11.2: the narrative only asks; the provider's own
+/// reservation protects the entity). OMEN's `core:place_hold` is admitted by EDICT, which then refuses the named
+/// operation on the held entity and nothing else; when the graph ends, OMEN's `core:release_hold` releases it
+/// and the operation goes through.
+#[test]
+fn a_hold_om_en_requests_is_admitted_by_edict_and_refuses_the_named_operation() {
+    let mut pack = ContentPack::new("example:developments", "1");
+    pack.add_graph(trial());
+    let mut world = edict_world(&["person:1", "person:2", "person:3"]);
+    let mut dom = domain(&world, "hold", pack);
+    let inst = dom.instantiate_graph("example:trial", BTreeMap::new(), "start:1").unwrap();
+    let mut comp = composition(&world, &dom, None);
+    let hold_id = format!("hold:{inst}:example:witness:person:1");
+    let holder = format!("omen:{inst}");
+    let refuses = nexus::json::parse(r#"["core:deactivate_individual"]"#).unwrap();
+    let exile = || cmd("host:exile", "core:deactivate_individual", Value::map([("individual", s("person:1"))]));
+
+    // Tick 1: B5 binds the witness and asks the world to hold them (and the host for the hearing); B6 routes the hold.
+    let rep = step(&mut comp, &mut world, &mut dom, 1);
+    assert_eq!(dom.instances[&inst].bindings["example:witness"].entities, vec!["person:1".to_string()], "the first in id order");
+    assert!(dom.holds.contains_key(&hold_id));
+    let (hold, op_hold, sent) = queued(&rep, &world);
+    assert_eq!((sent.action_type.as_str(), sent.effective_tick, sent.actor_ref.as_deref()), ("core:place_hold", Some(2), None));
+    assert_eq!(
+        (text(&sent.parameters, "id"), text(&sent.parameters, "entity"), text(&sent.parameters, "holder"), text(&sent.parameters, "reason")),
+        (hold_id.as_str(), "person:1", holder.as_str(), "must testify")
+    );
+    assert_eq!(sent.parameters.get("refuses"), Some(&refuses));
+    assert_eq!(dom.outbox[&hold].status, RequestStatus::Pending, "the world has not answered yet");
+    assert_eq!(rep.routed_requests.len(), 1, "the hold is the one world request of the tick: {:?}", rep.routed_requests);
+    let hearing = dom.read_pending_requests(Some("host")).into_iter().find(|r| r.action_type == "example:hold_hearing").map(|r| r.request_id).expect("the hearing is the host's to answer");
+
+    // Tick 2: EDICT admits the hold and tells the narrative at B4.
+    let before = world.events().len();
+    let rep = step(&mut comp, &mut world, &mut dom, 2);
+    assert_eq!(committed(&world, before, "hold.placed").tick, 2);
+    assert_eq!(world.command_status(&op_hold).unwrap().status, Status::Completed);
+    assert_eq!(dom.outbox[&hold].status, RequestStatus::Completed);
+    let record = world.state().rec("holds", &hold_id).expect("EDICT holds the record").clone();
+    assert_eq!((record.get("status"), record.get("holder"), record.get("entity"), record.get("refuses")), (Some(&s("active")), Some(&s(holder.as_str())), Some(&s("person:1")), Some(&refuses)));
+    assert_eq!((dom.instances[&inst].status, dom.outbox[&hearing].status), (InstanceStatus::Running, RequestStatus::Pending), "the hold resolves nothing: the hearing still waits for the host");
+    // The named operation on the held person is refused, with the hold's reason, and changes nothing.
+    let check = Provider::validate(&world, &exile()).unwrap();
+    assert!(!check.ok && check.code == Some(ErrorCode::PreconditionFailed), "{check:?}");
+    assert!(check.message.contains("person:1 is held by omen:") && check.message.contains("core:deactivate_individual is refused"), "{}", check.message);
+    let events_before = world.events().len();
+    assert_eq!(world.submit_command(&exile()).unwrap().status, Status::Queued, "queued; the world answers when the command would run");
+    assert_eq!(world.events().len(), events_before, "nothing is committed by a submission");
+    assert_eq!(world.state().rec("individuals", "person:1").unwrap().get("status"), Some(&s("active")));
+    // An operation the hold does not name is admitted on the same person.
+    let account = cmd("host:account", "core:create_account", Value::map([("id", s("acct:1")), ("owner", s("person:1"))]));
+    assert!(Provider::validate(&world, &account).unwrap().ok, "the hold refuses only what it names");
+    assert_eq!(world.submit_command(&account).unwrap().status, Status::Queued);
+    assert_eq!(rep.routed_requests.len(), 1, "the hold's own result is the tick's one entry: {:?}", rep.routed_requests);
+
+    // The host holds the hearing; the graph ends and asks the world to release the hold.
+    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:hearing:1", "core:record_task_result", Value::map([("request_id", s(&hearing)), ("status", s("completed"))])).unwrap();
+    assert_eq!(r.status, Status::Completed);
+
+    // Tick 3: the refused operation fails in the world's tick with the hold's reason and commits nothing; the one
+    // the hold does not name goes through; B5 ends the graph and B6 routes the release.
+    let rep = step(&mut comp, &mut world, &mut dom, 3);
+    let r = world.command_status("host:exile").unwrap();
+    assert_eq!((r.status, r.code), (Status::Failed, Some(ErrorCode::PreconditionFailed)), "{r:?}");
+    assert!(r.message.contains("person:1 is held by omen:") && r.message.contains("core:deactivate_individual is refused"), "{}", r.message);
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "individual.deactivated").count(), 0, "the person was not deactivated");
+    assert_eq!(world.state().rec("individuals", "person:1").unwrap().get("status"), Some(&s("active")));
+    assert_eq!(world.command_status("host:account").unwrap().status, Status::Completed);
+    assert!(world.state().accounts.contains_key("acct:1"));
+    assert_eq!(dom.instances[&inst].status, InstanceStatus::Resolved);
+    assert!(dom.holds.is_empty());
+    let (release, op_release, sent) = queued(&rep, &world);
+    assert_eq!((sent.action_type.as_str(), sent.effective_tick), ("core:release_hold", Some(4)));
+    assert_eq!((text(&sent.parameters, "hold"), text(&sent.parameters, "holder")), (hold_id.as_str(), holder.as_str()));
+
+    // Tick 4: EDICT releases the hold and tells the narrative; the named operation is admitted again.
+    let before = world.events().len();
+    step(&mut comp, &mut world, &mut dom, 4);
+    assert_eq!(committed(&world, before, "hold.released").tick, 4);
+    assert_eq!(world.command_status(&op_release).unwrap().status, Status::Completed);
+    assert_eq!(world.state().rec("holds", &hold_id).unwrap().get("status"), Some(&s("released")));
+    assert_eq!(dom.outbox[&release].status, RequestStatus::Completed);
+    let again = cmd("host:exile:2", "core:deactivate_individual", Value::map([("individual", s("person:1"))]));
+    assert!(Provider::validate(&world, &again).unwrap().ok, "released: the operation is no longer refused");
+    assert_eq!(world.submit_command(&again).unwrap().status, Status::Queued);
+
+    // Tick 5: it goes through.
+    step(&mut comp, &mut world, &mut dom, 5);
+    assert_eq!(world.command_status("host:exile:2").unwrap().status, Status::Completed);
+    assert_eq!(world.state().rec("individuals", "person:1").unwrap().get("status"), Some(&s("inactive")));
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "hold.placed").count(), 1, "the hold was asked for once");
+    assert_eq!(world.state().rec("holds", &hold_id).unwrap().get("status"), Some(&s("released")), "and stays released");
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
