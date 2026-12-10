@@ -15,6 +15,9 @@ use omen::schema::{ContentPack, GraphDef, NarrativeEffect, NodeDef, NodeKind, Ou
 use omen::{DomainConfig, InstanceStatus, Occurrence, OccurrenceStatus, OmenDomain, RequestStatus};
 use std::collections::BTreeMap;
 
+mod common;
+use common::relief;
+
 const SESSION: &str = "settlement:developments";
 
 fn s(x: &str) -> Value {
@@ -97,24 +100,6 @@ fn queued(rep: &TickReport, world: &World) -> (String, String, Intent) {
 }
 
 // -------------------------------------------------------------------------------------------------------------- fixtures
-
-/// On `example:shortage`, ask the world to emit `example:relief_sent` (`cross_engine.rs` carries this request by
-/// hand); the development is over once the world has done it, and not done when the world says it failed. `key`,
-/// if given, is an exclusion key the occurrence holds while its request is open (AT-09).
-fn relief(graph_id: &str, key: Option<&str>) -> GraphDef {
-    let mut g = GraphDef::new(graph_id, 1);
-    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:dispatch_relief".into(), outcome_id: "sent".into() };
-    let mut n = NodeDef::new("example:dispatch_relief", "arc", NodeKind::WorldAction);
-    n.eligibility = CondExpr::EventOccurred { event_type: "example:shortage".into() };
-    n.exclusion_keys = key.into_iter().map(str::to_string).collect();
-    n.start_effects = vec![NarrativeEffect::RequestWorldAction { action_type: "core:emit".into(), actor_role: None, parameters: Value::map([("event_type", s("example:relief_sent"))]) }];
-    n.outcomes = vec![
-        OutcomeDef { id: "sent".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] },
-        OutcomeDef { id: "not_sent".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
-    ];
-    g.add_node(n);
-    g
-}
 
 /// On `example:relief_sent`: the relief is noticed, and the development is over.
 fn relief_noticed() -> GraphDef {

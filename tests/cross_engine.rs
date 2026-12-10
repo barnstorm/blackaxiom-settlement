@@ -7,11 +7,12 @@ use nexus::{Intent, Observer, Result, Status, Value};
 use oracle::algorithms::*;
 use oracle::protocol::*;
 use oracle::runtime::DecisionRuntime;
-use omen::logic::CondExpr;
 use omen::provider::{ReferenceNarrativeWorld, WorldView};
 use omen::scenario;
-use omen::{ContentPack, DomainConfig, GraphDef, NarrativeEffect, NodeDef, NodeKind, OmenDomain, OutcomeDef};
+use omen::{ContentPack, DomainConfig, OmenDomain};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod common;
 
 fn s(x: &str) -> Value {
     x.into()
@@ -200,22 +201,13 @@ fn at43_edict_world_adapter_integration() {
     world.step().unwrap();
 
     // OMEN graph reacts to EDICT's committed event and emits a world action request
-    let mut pack = ContentPack::new("omen:edict_pack", "1");
-    let mut g = GraphDef::new("omen:relief", 1);
-    let mut n = NodeDef::new("omen:dispatch_relief", "arc", NodeKind::WorldAction);
-    n.eligibility = CondExpr::EventOccurred { event_type: "example:shortage".into() };
-    n.start_effects = vec![NarrativeEffect::RequestWorldAction {
-        action_type: "core:emit".into(),
-        actor_role: None,
-        parameters: Value::map([("event_type", s("example:relief_sent"))]),
-    }];
-    n.outcomes = vec![OutcomeDef { id: "sent".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] }];
-    g.add_node(n);
-    pack.add_graph(g);
+    let mut pack = ContentPack::new("example:edict_pack", "1");
+    // The relief development, one definition shared with developments.rs (rule 2).
+    pack.add_graph(common::relief("example:relief", None));
 
     let view = EdictView(&world);
     let mut dom = OmenDomain::create_domain(DomainConfig::new("d", "edict_omen", 1), pack, &view.capabilities()).unwrap();
-    let inst = dom.instantiate_graph("omen:relief", BTreeMap::new(), "i1").unwrap();
+    let inst = dom.instantiate_graph("example:relief", BTreeMap::new(), "i1").unwrap();
     dom.process_epoch(&view, 10).unwrap();
 
     // Adapter routes OMEN's pending outbox request to EDICT, commits tick, and reports terminal result back to OMEN
