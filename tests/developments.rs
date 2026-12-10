@@ -515,13 +515,17 @@ fn a_hold_om_en_requests_is_admitted_by_edict_and_refuses_the_named_operation() 
     dom.check_invariants().unwrap();
 }
 
-// ------------------------------------------------------------------------------------------------------ OM-01.T1 (by the host's input; D5)
+// ------------------------------------------------------------------------------------------------------ OM-01.T1 (by the host's input: a template that declares no trigger)
 
 /// A host starts a graph with its context when the world changes (OMEN §22.1: instantiation is an input; §7.2: the
-/// instance carries its context; D5: which template applies is the host's answer, not OMEN's choice). After a
-/// tick whose B4 delivers `example:review_requested`, the host starts `example:review` naming the reviewer; at the
-/// next tick's B5 the context role is bound to that entity, as the world answers for it, and the first node is
-/// selected.
+/// instance carries its context). A graph is started one of two ways. A template that declares `activation_triggers`
+/// is started by OMEN itself when a trigger fires: which template applies is declared content that OMEN evaluates
+/// (OMEN addendum 01 §1, the reading of D9 for OM-01; `declared_triggers_start_two_suits_…` below). A template that
+/// declares none is started only by a host's `core:instantiate_graph`, so a host that wants to decide which template
+/// applies declares no triggers (rule 1: every part optional). `example:review` declares none: after a tick whose B4
+/// delivers `example:review_requested`, OMEN starts nothing and considers no firing; the host starts `example:review`
+/// naming the reviewer; at the next tick's B5 the context role is bound to that entity, as the world answers for it,
+/// and the first node is selected.
 ///
 /// An instance is evaluated against its initial frontier (OMEN §9.3: "Triggers request evaluation; they do not
 /// establish truth. ... Evaluate a new instance against its initial frontier."): `process_epoch` reads the world's
@@ -538,11 +542,14 @@ fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
     let mut comp = composition(&world, &dom, None);
     world.submit_command(&cmd("host:review", "core:emit", Value::map([("event_type", s("example:review_requested"))]))).unwrap();
 
-    // Tick 1: B4 delivers the request; with no instance there is nothing to evaluate.
+    // Tick 1: B4 delivers the request. The template declares no trigger, so OMEN starts nothing and has no activation
+    // decision to explain; with no instance there is nothing to evaluate.
+    assert!(review().activation_triggers.is_empty(), "the host-started case is a template with no declared trigger");
     let rep = step(&mut comp, &mut world, &mut dom, 1);
     let requested = rep.world_events.iter().find(|e| e.event_type == "example:review_requested").expect("B4 delivers the event committed at tick 1");
     assert_eq!(requested.tick, 1);
-    assert!(dom.instances.is_empty());
+    assert!(dom.instances.is_empty(), "OMEN starts no template that declares no trigger");
+    assert!(dom.activation_trace().is_empty() && dom.explain_activation("example:review").is_empty(), "{:?}", dom.activation_trace());
     assert_eq!(int(rep.narrative_epoch.as_ref().unwrap(), "occurrences_selected"), 0);
     assert!(rep.routed_requests.is_empty());
 
