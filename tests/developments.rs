@@ -590,3 +590,204 @@ fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------ OM-01.T1, OM-04.T2 (declared triggers, two suits, the world's validation)
+
+const FILE: &str = "example:file";
+const HEARING: &str = "example:hearing";
+const COURT: &str = "example:court";
+const BE_HEARD: &str = "example:be_heard";
+
+/// A suit, started by the world's `trigger_event` about the claimant (a declared trigger: OMEN starts it, no
+/// template-specific controller; the claimant role is the event's subject, by context). Filing opens an obligation
+/// to be heard, which presses `press_after` ticks later. A hearing needs the court open and the obligation open,
+/// holds the court (one exclusion key for both suits) and asks the world to use one of the court's sittings for
+/// the award; the award is upheld only if the world commits it, and refused if the world refuses it.
+fn suit(id: &str, trigger_event: &str, priority: i64, press_after: i64, deadline_ticks: i64) -> GraphDef {
+    use omen::schema::{EscalationStep, GraphTrigger, ObligationDef};
+    use omen::ObligationStatus;
+    let mut g = GraphDef::new(id, 1);
+    let mut claimant = RoleDef::dynamic("example:claimant", "individual");
+    claimant.mode = RoleMode::Context("subject".into());
+    claimant.replacement_allowed = false;
+    g.add_role(claimant);
+    g.activation_triggers.push(GraphTrigger {
+        id: format!("{id}:on_claim"),
+        event_type: Some(trigger_event.into()),
+        condition: None,
+        context_map: BTreeMap::from([("subject".to_string(), "$subject".to_string())]),
+        // One suit per claimant: the repeat policy over the dedup key.
+        max_instances: Some(1),
+        cooldown_ticks: 0,
+        dedup_key: vec!["subject".into()],
+        priority: 0,
+    });
+    let mut file = NodeDef::new(FILE, "arc", NodeKind::Narrative);
+    file.roles = vec!["example:claimant".into()];
+    file.outcomes = vec![OutcomeDef { id: "ok".into(), when: CondExpr::Lit(TriBool::True), order: Some(1), effects: vec![] }];
+    g.add_node(file);
+    let mut hearing = NodeDef::new(HEARING, "arc", NodeKind::WorldAction);
+    hearing.roles = vec!["example:claimant".into()];
+    hearing.eligibility = CondExpr::All(vec![
+        CondExpr::ObligationIs { obligation_def_id: BE_HEARD.into(), status: ObligationStatus::Open },
+        CondExpr::EventOccurred { event_type: "example:court_opens".into() },
+    ]);
+    hearing.priority = priority;
+    hearing.exclusion_keys = vec![COURT.into()];
+    // The award uses one of the court's sittings: the world's own operation, which the world validates.
+    hearing.start_effects = vec![NarrativeEffect::RequestWorldAction {
+        action_type: "core:consume".into(),
+        actor_role: None,
+        parameters: Value::map([("account", s("acct:court")), ("resource", s("example:sitting")), ("quantity", 1.into())]),
+    }];
+    hearing.outcomes = vec![
+        OutcomeDef {
+            id: "upheld".into(),
+            when: CondExpr::RequestResultIs { expected: "completed".into() },
+            order: Some(1),
+            effects: vec![
+                NarrativeEffect::EstablishAssertion { proposition: "example:awarded".into(), perspective: "narrator".into() },
+                NarrativeEffect::DisposeObligation { obligation_def_id: BE_HEARD.into(), disposition: "heard".into(), terminal_status: ObligationStatus::Fulfilled },
+            ],
+        },
+        OutcomeDef { id: "refused".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
+    ];
+    g.add_node(hearing);
+    g.add_obligation(ObligationDef {
+        id: BE_HEARD.into(),
+        open_on: FILE.into(),
+        permitted_dispositions: vec!["heard".into()],
+        deadline_ticks,
+        escalation: vec![EscalationStep { id: "press".into(), after_ticks: press_after, urgency_delta: 25, target_node: Some(HEARING.into()), activate_gate: None }],
+        closure_required: true,
+    });
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: HEARING.into(), outcome_id: "upheld".into() };
+    g
+}
+
+/// The court as the world holds it: one sitting in its account (the world's own validation: no sitting, no award).
+fn court_world() -> World {
+    let mut content = Content::new();
+    let mut sitting = edict::ResourceDef::new("example:sitting").unwrap();
+    sitting.conserved = true;
+    content.add_resource_def(sitting).unwrap();
+    let mut world = World::create(WorldConfig::new("developments", 1), content).unwrap();
+    for (i, c) in [
+        cmd("setup:p", "core:create_individual", Value::map([("id", s("person:p")), ("display_name", s("P"))])),
+        cmd("setup:g", "core:create_individual", Value::map([("id", s("person:g")), ("display_name", s("G"))])),
+        cmd("setup:court", "core:create_entity", Value::map([("id", s("court:1")), ("type", s("example:court"))])),
+        cmd("setup:acct", "core:create_account", Value::map([("id", s("acct:court")), ("owner", s("court:1"))])),
+        cmd("setup:sitting", "core:produce", Value::map([("account", s("acct:court")), ("resource", s("example:sitting")), ("quantity", 1.into())])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(world.submit_command(&c).unwrap().status, Status::Queued, "setup {i}");
+    }
+    world
+}
+
+fn emit_about(id: &str, event_type: &str, subject: Option<&str>) -> Intent {
+    let subjects = Value::List(subject.into_iter().map(s).collect());
+    cmd(id, "core:emit", Value::map([("event_type", s(event_type)), ("subjects", subjects)]))
+}
+
+fn deferred_reason(rep: &TickReport, inst: &str, node: &str) -> Option<String> {
+    rep.narrative_epoch.as_ref()?.get("deferred")?.as_list()?.iter().find(|d| d.get("instance_id").and_then(Value::as_str) == Some(inst) && d.get("node_id").and_then(Value::as_str) == Some(node)).and_then(|d| d.get("reason")).and_then(Value::as_str).map(str::to_string)
+}
+
+/// OM-01.T1: "A permitted state change activates an applicable template and binds valid contextual roles without a
+/// template-specific controller." OM-04.T2: "Conflicting obligations and outcomes use the configured arbitration
+/// policy. OMEN does not bypass authoritative validation." Under the composition with EDICT in the world slot:
+///
+/// - EDICT commits a petty claim about person:p and a grave claim about person:g; at B5 the declared triggers start
+///   one suit each, with the claimant bound to the event's subject; a claim committed again about the same person
+///   starts nothing (the trigger's repeat policy over its dedup key: one suit per claimant).
+/// - Both suits file; their obligations to be heard open. The court opens. The petty suit's obligation has pressed
+///   and the grave one's has not, so the petty hearing outranks the grave suit's higher base priority and holds the
+///   court; the grave hearing is deferred on the key.
+/// - The world validates each award: the petty award uses the court's one sitting and is committed, and the suit is
+///   upheld and its obligation fulfilled; the key passes to the grave hearing, whose award the world refuses (no
+///   sitting left). The grave suit gets the `refused` outcome: no award is asserted, its obligation stays open, and
+///   the world spent one sitting, once.
+#[test]
+fn declared_triggers_start_two_suits_from_the_world_and_their_conflict_is_arbitrated_and_validated_by_the_world() {
+    let mut world = court_world();
+    let mut pack = ContentPack::new("example:courts", "1");
+    pack.add_graph(suit("example:petty_suit", "example:petty_claim", 10, 1, 30));
+    pack.add_graph(suit("example:grave_suit", "example:grave_claim", 20, 6, 30));
+    let mut dom = domain(&world, "courts", pack);
+    let mut comp = composition(&world, &dom, None);
+    world.submit_command(&emit_about("host:claim:p", "example:petty_claim", Some("person:p"))).unwrap();
+    world.submit_command(&emit_about("host:claim:g", "example:grave_claim", Some("person:g"))).unwrap();
+
+    // Tick 1: EDICT commits both claims; B4 delivers them; B5 starts one suit for each, binds the claimant from the
+    // event's subject, and files both.
+    let rep = step(&mut comp, &mut world, &mut dom, 1);
+    assert!(dom.instances.len() == 2, "{:?}", dom.activation_trace());
+    let by_graph = |g: &str| dom.instances.values().find(|i| i.graph_id == g).unwrap_or_else(|| panic!("no {g}")).instance_id.clone();
+    let (petty, grave) = (by_graph("example:petty_suit"), by_graph("example:grave_suit"));
+    for (inst, who, claim) in [(&petty, "person:p", "example:petty_claim"), (&grave, "person:g", "example:grave_claim")] {
+        let i = &dom.instances[inst];
+        assert_eq!(i.context.get("subject"), Some(&s(who)), "the context is the event's subject");
+        assert_eq!(i.bindings["example:claimant"].entities, vec![who.to_string()], "the contextual role is bound");
+        let event = rep.world_events.iter().find(|e| e.event_type == claim).expect("B4 delivered the claim");
+        let decision = dom.activation_trace().iter().find(|d| d.instance_id.as_deref() == Some(inst.as_str())).unwrap();
+        assert_eq!((decision.activated, decision.event_id.as_deref()), (true, Some(event.event_id.as_str())), "started by the committed event");
+        assert_eq!(occurrence(&dom, inst, FILE).status, OccurrenceStatus::Resolved);
+    }
+    assert!(rep.routed_requests.is_empty());
+
+    // Tick 2: the petty claim committed again about the same person starts nothing.
+    world.submit_command(&emit_about("host:claim:p:again", "example:petty_claim", Some("person:p"))).unwrap();
+    step(&mut comp, &mut world, &mut dom, 2);
+    assert_eq!(dom.instances.len(), 2, "a second claim about the same person is the same suit");
+    let again = dom.activation_trace().last().unwrap();
+    assert_eq!((again.graph_id.as_str(), again.activated, again.reason.as_str()), ("example:petty_suit", false, "TRIGGER_REPEAT_EXHAUSTED"), "{again:?}");
+
+    // Tick 3: the court opens. The petty obligation has pressed (one tick after filing), the grave one has not: the
+    // petty hearing outranks the grave suit's higher base priority, holds the court, and asks the world for its award.
+    world.submit_command(&emit_about("host:court_opens", "example:court_opens", None)).unwrap();
+    let rep = step(&mut comp, &mut world, &mut dom, 3);
+    assert_eq!(dom.instances[&petty].urgency_adjustments.get(HEARING), Some(&25));
+    assert_eq!(dom.instances[&grave].urgency_adjustments.get(HEARING), None);
+    let held = occurrence(&dom, &petty, HEARING).clone();
+    assert_eq!(held.status, OccurrenceStatus::Active);
+    assert_eq!(dom.reservations.get(COURT), Some(&held.occurrence_id), "the petty hearing holds the court");
+    assert_eq!(deferred_reason(&rep, &grave, HEARING).as_deref(), Some("EXCLUSION_RESERVED"), "the grave hearing waits on the key");
+    let trace = dom.explain_selection(&held.occurrence_id).unwrap();
+    let order: Vec<(&str, i64)> = trace.ranking.iter().map(|c| (c.instance_id.as_str(), c.terms.base_priority)).collect();
+    assert_eq!(order, vec![(petty.as_str(), 10), (grave.as_str(), 20)], "the pressed obligation outranks the higher base priority");
+    let (_, op_petty, sent) = queued(&rep, &world);
+    assert_eq!((sent.action_type.as_str(), sent.effective_tick), ("core:consume", Some(4)));
+    assert!(!dom.instances[&petty].assertions.values().any(|a| a.proposition == "example:awarded"), "nothing is awarded until the world says so");
+
+    // Tick 4: the world commits the petty award (the court's sitting is used); the suit is upheld and its obligation
+    // fulfilled; the key passes to the grave hearing, whose award is routed.
+    let rep = step(&mut comp, &mut world, &mut dom, 4);
+    assert_eq!(world.command_status(&op_petty).unwrap().status, Status::Completed);
+    assert_eq!(world.state().accounts["acct:court"].balance("example:sitting"), 0);
+    assert_eq!(occurrence(&dom, &petty, HEARING).outcome_id.as_deref(), Some("upheld"));
+    assert!(dom.instances[&petty].assertions.values().any(|a| a.proposition == "example:awarded" && a.active));
+    let petty_ob = dom.instances[&petty].obligations.values().next().unwrap();
+    assert_eq!((petty_ob.status, petty_ob.disposition.as_deref()), (omen::ObligationStatus::Fulfilled, Some("heard")));
+    assert_eq!(dom.instances[&petty].status, InstanceStatus::Resolved);
+    let grave_hearing = occurrence(&dom, &grave, HEARING).clone();
+    assert_eq!(dom.reservations.get(COURT), Some(&grave_hearing.occurrence_id), "the key passed to the grave hearing");
+    let (_, op_grave, sent) = queued(&rep, &world);
+    assert_eq!((sent.action_type.as_str(), sent.effective_tick), ("core:consume", Some(5)));
+
+    // Tick 5: the world refuses the grave award (no sitting left). OMEN takes the world's answer: the hearing's
+    // `refused` outcome, no award asserted, the obligation still open, the key released.
+    step(&mut comp, &mut world, &mut dom, 5);
+    let r = world.command_status(&op_grave).unwrap();
+    assert_eq!(r.status, Status::Failed, "{r:?}");
+    assert_eq!(occurrence(&dom, &grave, HEARING).outcome_id.as_deref(), Some("refused"));
+    assert!(!dom.instances[&grave].assertions.values().any(|a| a.proposition == "example:awarded"), "the world refused: nothing is awarded");
+    assert_eq!(dom.instances[&grave].obligations.values().next().unwrap().status, omen::ObligationStatus::Open);
+    assert_ne!(dom.instances[&grave].status, InstanceStatus::Resolved);
+    assert!(dom.reservations.get(COURT).map_or(true, |o| o != &grave_hearing.occurrence_id), "the refused hearing no longer holds the court");
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "resource.consumed").count(), 1, "one sitting used, once");
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
