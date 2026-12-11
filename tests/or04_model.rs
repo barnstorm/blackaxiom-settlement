@@ -10,7 +10,7 @@
 use edict::{World, WorldPackage};
 use nexus::{json, ErrorCode, Frontier, Observer, Provider, Tick, Value};
 use oracle::algorithms::mcts_search;
-use oracle::model::{Assumptions, FactChange, HypotheticalModel, ProviderAction, ProviderModel};
+use oracle::model::{Assumptions, FactChange, FactKey, FactPredicate, HypotheticalModel, ProviderAction, ProviderModel};
 
 const OWN: (&str, &str) = ("camp:a", "example:strength");
 const THEIRS: (&str, &str) = ("camp:b", "example:reserve");
@@ -164,6 +164,120 @@ fn or04_t1_a_sequence_of_hypothetical_actions_is_evaluated_against_a_model_built
 
     // None of it reached the world.
     assert_eq!(fingerprint(&w), before, "a hypothetical evaluation changed the world");
+}
+
+/// The camps world with `camp:a` holding two current facts of one predicate, `example:holds` "axe" and "rope".
+/// `cardinality` is what the fact definition declares: `None` leaves it to EDICT's default (`many`).
+fn world_with_two_holds(cardinality: Option<&str>) -> World {
+    let definition = match cardinality {
+        Some(c) => format!(r#"{{"predicate": "example:holds", "cardinality": "{c}"}}"#),
+        None => r#"{"predicate": "example:holds"}"#.to_string(),
+    };
+    let text = package(4)
+        .replace(r#""fact_definitions": ["#, &format!(r#""fact_definitions": [{definition}, "#))
+        .replace(
+            r#""facts": ["#,
+            r#""facts": [
+      {"id": "fact:holds:axe", "subject": "camp:a", "predicate": "example:holds", "value": "axe"},
+      {"id": "fact:holds:rope", "subject": "camp:a", "predicate": "example:holds", "value": "rope"},"#,
+        );
+    let mut w = WorldPackage::from_value(&json::parse(&text).unwrap()).unwrap().instantiate(false).unwrap();
+    w.advance_to(3, None).unwrap();
+    w
+}
+
+/// OR-04.T1 where a subject holds several facts of one predicate: "A caller can evaluate a sequence of hypothetical
+/// actions against a model derived from permitted facts." EDICT lets `camp:a` hold two live `example:holds` facts
+/// (cardinality many, EDICT's default and declared) and serves both through `SharedQuery::Facts` at one address
+/// (subject and predicate, no arguments). The model built through `&dyn nexus::Provider` holds both; a sequence of
+/// actions naming one by the value it holds (`FactPredicate::holding`) changes that one only; an action that does not
+/// say which, or names a value not held, is refused and changes nothing; undo returns to the root; the world is
+/// untouched.
+#[test]
+fn or04_t1_a_subject_holding_two_facts_of_one_predicate_is_modelled_and_an_action_changes_only_the_one_it_names() {
+    const HOLDS: (&str, &str) = ("camp:a", "example:holds");
+    for cardinality in [None, Some("many")] {
+        let w = world_with_two_holds(cardinality);
+        let before = fingerprint(&w);
+        let provider: &dyn Provider = &w;
+        let frontier = provider.get_frontier(nexus::journal::WORLD).unwrap();
+
+        // What the world serves for camp:a / example:holds at this frontier: two facts at one address.
+        let query = nexus::SharedQuery::Facts { subject: Some(HOLDS.0.into()), predicate: Some(HOLDS.1.into()) };
+        let served: Vec<nexus::Fact> =
+            provider.query_at(Some(&frontier), &query.to_value(), &scout()).unwrap().items.iter().map(|i| nexus::Fact::from_value(i).unwrap()).collect();
+        let mut values: Vec<&Value> = served.iter().map(|f| &f.value).collect();
+        values.sort();
+        assert_eq!(values, vec![&s("axe"), &s("rope")], "{cardinality:?}: the world serves both facts");
+        let address = served[0].arguments.clone();
+        assert!(served.iter().all(|f| f.arguments == address), "{cardinality:?}: both facts are served at one address");
+
+        // An action names the fact it changes by the address and the value that fact holds.
+        let trade = |id: &str, from: &str, to: &str| ProviderAction {
+            id: id.into(),
+            subject: HOLDS.0.into(),
+            predicate: FactPredicate::with_arguments(HOLDS.1, address.clone()).holding(s(from)),
+            change: FactChange::Set(s(to)),
+        };
+        let unnamed = ProviderAction {
+            id: "unnamed".into(),
+            subject: HOLDS.0.into(),
+            predicate: FactPredicate::with_arguments(HOLDS.1, address.clone()),
+            change: FactChange::Set(s("net")),
+        };
+        let assumptions = Assumptions::new(9)
+            .with_version("holds:1")
+            .with_action(trade("knife", "axe", "knife"))
+            .with_action(trade("saw", "knife", "saw"))
+            .with_action(trade("lamp", "lamp", "oil"))
+            .with_action(unnamed)
+            .with_objective(OWN.0, OWN.1)
+            .with_max_steps(2);
+
+        // The model holds both facts, and the others the scout may read.
+        let mut model = build(provider, &scout(), &frontier, &assumptions).unwrap_or_else(|e| panic!("{cardinality:?}: {e:?}"));
+        let held = |m: &ProviderModel| -> Vec<Value> { m.facts_at(HOLDS.0, HOLDS.1, &address).into_iter().cloned().collect() };
+        assert_eq!(held(&model), vec![s("axe"), s("rope")], "{cardinality:?}: the model holds both facts");
+        assert_eq!(model.fact(OWN.0, OWN.1), Some(&Value::Int(7)), "the other facts are there too");
+        let label = FactKey::new(HOLDS.0, HOLDS.1, &address).label();
+        assert_eq!(
+            model.observe(0).get("multi_valued_facts").and_then(|m| m.get(&label)).cloned(),
+            Some(Value::List(vec![s("axe"), s("rope")])),
+            "{cardinality:?}: the model's observation lists both"
+        );
+
+        // The sequence knife, saw changes the axe fact alone; the rope fact and the strength are untouched.
+        let h0 = model.hash();
+        for (id, now) in [("knife", "knife"), ("saw", "saw")] {
+            let a = action(&model, id);
+            model.apply(&a).unwrap();
+            let mut expected = vec![s(now), s("rope")];
+            expected.sort();
+            assert_eq!(held(&model), expected, "{cardinality:?}: after {id} only the named fact changed");
+            assert_eq!(model.fact(OWN.0, OWN.1), Some(&Value::Int(7)));
+        }
+        assert!(model.is_terminal());
+
+        // Undo walks the sequence back to the root.
+        model.undo().unwrap();
+        assert_eq!(held(&model), vec![s("knife"), s("rope")]);
+        model.undo().unwrap();
+        assert_eq!(model.hash(), h0);
+        assert_eq!(held(&model), vec![s("axe"), s("rope")]);
+
+        // An action that does not say which of the two facts it changes, or names a value neither holds, is refused
+        // and changes nothing.
+        let e = model.apply(&action(&model, "unnamed")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidSchema, "{cardinality:?}: {e:?}");
+        let e = model.apply(&action(&model, "lamp")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::UnknownReference, "{cardinality:?}: {e:?}");
+        assert_eq!(model.hash(), h0, "{cardinality:?}: a refused action changed the model");
+
+        // None of it reached the world, which still serves both facts as before.
+        assert_eq!(fingerprint(&w), before, "{cardinality:?}: a hypothetical evaluation changed the world");
+        let again: Vec<Value> = provider.query_at(Some(&frontier), &query.to_value(), &scout()).unwrap().items;
+        assert_eq!(again, served.iter().map(|f| f.to_value()).collect::<Vec<_>>());
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------ OR-04.T2
