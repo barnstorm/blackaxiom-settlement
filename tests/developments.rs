@@ -1000,3 +1000,300 @@ fn a_development_requests_an_edict_content_action_and_another_resolves_on_the_co
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
+
+/// An agency collector that holds an actor's decision lease: refuses narrative motivation requests by default,
+/// records every request put to it, emits any queued agency intents at B2, and records every outcome receipt.
+struct LeasedAgency {
+    answer: InterventionDecision,
+    asked: Vec<NarrativeRequest>,
+    next_intents: Vec<Intent>,
+    outcomes: Vec<Receipt>,
+}
+
+impl LeasedAgency {
+    fn new(answer: InterventionDecision) -> Self {
+        Self { answer, asked: Vec::new(), next_intents: Vec::new(), outcomes: Vec::new() }
+    }
+}
+
+impl DecisionCollector for LeasedAgency {
+    fn collect_decisions(&mut self, _tx_id: &str, _tick: Tick, _world: &dyn Provider, _observer: &Observer, _budget: usize) -> Result<Vec<Intent>> {
+        Ok(std::mem::take(&mut self.next_intents))
+    }
+    fn commit_decisions(&mut self, _tx_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn abort_decisions(&mut self, _tx_id: &str) -> Result<()> {
+        Ok(())
+    }
+    fn observe_events(&mut self, _events: &[Event]) -> Result<()> {
+        Ok(())
+    }
+    fn apply_outcome(&mut self, receipt: &Receipt) -> Result<()> {
+        self.outcomes.push(receipt.clone());
+        Ok(())
+    }
+    fn narrative_request(&mut self, req: &NarrativeRequest) -> Result<InterventionDecision> {
+        self.asked.push(req.clone());
+        Ok(self.answer.clone())
+    }
+}
+
+/// Development A (actor-bound content action): binds its keeper from context and, on `trigger_event`, asks the world
+/// for `example:tend_beacon` naming that actor (so the pending request carries `actor_id` and `graph_id`).
+fn tend_beacon_graph(graph_id: &str, trigger_event: &str, target: &str) -> GraphDef {
+    let mut g = GraphDef::new(graph_id, 1);
+    let mut keeper = RoleDef::dynamic("example:keeper", "individual");
+    keeper.mode = RoleMode::Context("keeper_id".into());
+    keeper.replacement_allowed = false;
+    g.add_role(keeper);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:tend".into(), outcome_id: "tended".into() };
+    let mut n = NodeDef::new("example:tend", "arc", NodeKind::WorldAction);
+    n.roles = vec!["example:keeper".into()];
+    n.eligibility = CondExpr::EventOccurred { event_type: trigger_event.into() };
+    n.start_effects = vec![NarrativeEffect::RequestWorldAction {
+        action_type: "example:tend_beacon".into(),
+        actor_role: Some("example:keeper".into()),
+        parameters: Value::map([("target", s(target))]),
+    }];
+    n.outcomes = vec![
+        OutcomeDef { id: "tended".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] },
+        OutcomeDef { id: "refused".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
+    ];
+    g.add_node(n);
+    g
+}
+
+/// Development B: becomes eligible and resolves only once the world commits `example:tend_beacon` and records
+/// `beacon:1` as lit and tended by `person:keeper`.
+fn watch_logged_graph() -> GraphDef {
+    let mut g = GraphDef::new("example:watch_logged", 1);
+    let mut beacon = RoleDef::dynamic("example:beacon", "site");
+    beacon.mode = RoleMode::Context("beacon_id".into());
+    beacon.replacement_allowed = false;
+    g.add_role(beacon);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:log_watch".into(), outcome_id: "logged".into() };
+    let mut n = NodeDef::new("example:log_watch", "arc", NodeKind::Observe);
+    n.roles = vec!["example:beacon".into()];
+    n.eligibility = CondExpr::All(vec![
+        CondExpr::EventOccurred { event_type: "example:tend_beacon".into() },
+        CondExpr::EntityAttrEquals { role: "example:beacon".into(), key: "tended_by".into(), value: s("person:keeper") },
+        CondExpr::EntityAttrEquals { role: "example:beacon".into(), key: "lit".into(), value: true.into() },
+    ]);
+    n.outcomes = vec![OutcomeDef {
+        id: "logged".into(),
+        when: CondExpr::Lit(TriBool::True),
+        order: Some(1),
+        effects: vec![NarrativeEffect::EstablishAssertion { proposition: "example:watch_confirmed".into(), perspective: "settlement".into() }],
+    }];
+    g.add_node(n);
+    g
+}
+
+/// OM-04.T1 + NEXUS §14 + ED-A020: a real OMEN development requests an EDICT content action naming an actor
+/// (`person:keeper`) whose decision lease EDICT has granted to another holder (`agency:1`):
+///
+/// - Without execution authority, B6 puts the request to `agency:1`, which refuses; nothing reaches EDICT and B
+///   stays ineligible.
+/// - Once `example:keeper_watch` holds execution authority over `example:tend_beacon` for `person:keeper`, B6 sends
+///   its request straight to EDICT (without asking `agency:1`), EDICT validates the partitioned execution scope and
+///   precondition and commits `example:tend_beacon` as `person:keeper` (setting `tended_by = "person:keeper"` and
+///   `lit = true`), A resolves `tended`, and B becomes eligible and resolves `logged` on that committed event.
+/// - While the assignment stands: `agency:1`'s own intent of `example:tend_beacon` for `person:keeper` is refused
+///   `NOT_AUTHORISED` at B3, while `agency:1`'s decision authority for `person:keeper`'s other operations still
+///   commits; an un-authorised issuer naming `person:keeper` is still refused `NOT_AUTHORISED` by EDICT's lease
+///   fence; and an unfuelled beacon still fails EDICT's precondition.
+/// - Once the execution assignment is released, a new request from `example:keeper_watch` is put back to `agency:1`.
+#[test]
+fn a_development_with_execution_authority_commits_a_content_action_for_a_leased_actor_and_opens_another_development() {
+    let mut world = beacon_world();
+    // Grant person:keeper's decision lease at EDICT to agency:1 (as a host session does, ED-A020).
+    let reg = world
+        .submit_command(&cmd(
+            "setup:lease:keeper",
+            "core:register_decision_provider",
+            Value::map([("scope", s("person:keeper")), ("provider", s("agency:1"))]),
+        ))
+        .unwrap();
+    assert_eq!(reg.status, Status::Completed, "{reg:?}");
+    assert_eq!(reg.authority_revision.as_deref(), Some("epoch:1"));
+
+    let mut pack = ContentPack::new("example:leased_beacons", "1");
+    pack.add_graph(tend_beacon_graph("example:keeper_unassigned", "example:duty_unassigned", "beacon:1"));
+    pack.add_graph(tend_beacon_graph("example:keeper_watch", "example:duty_fuelled", "beacon:1"));
+    pack.add_graph(tend_beacon_graph("example:keeper_unfuelled", "example:duty_unfuelled", "beacon:2"));
+    pack.add_graph(watch_logged_graph());
+    let mut dom = domain(&world, "leased", pack);
+    let keeper_ctx = BTreeMap::from([("keeper_id".into(), s("person:keeper"))]);
+    let a_unassigned = dom.instantiate_graph("example:keeper_unassigned", keeper_ctx.clone(), "start:unassigned").unwrap();
+    let a_watch = dom.instantiate_graph("example:keeper_watch", keeper_ctx.clone(), "start:watch").unwrap();
+    let b = dom.instantiate_graph("example:watch_logged", BTreeMap::from([("beacon_id".into(), s("beacon:1"))]), "start:b").unwrap();
+    let mut comp = composition(&world, &dom, Some("agency:1"));
+    let mut agency = LeasedAgency::new(InterventionDecision::Refuse { reason: "AGENCY_DECLINES".into() });
+    let obs = Observer::unrestricted("host");
+
+    // Tick 2: without execution authority, B6 asks agency:1, which refuses; nothing reaches EDICT and B does not open.
+    world.submit_command(&cmd("host:unassigned", "core:emit", Value::map([("event_type", s("example:duty_unassigned"))]))).unwrap();
+    let rep = comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 2, 100).unwrap();
+    assert_eq!(agency.asked.len(), 1);
+    assert_eq!(
+        (agency.asked[0].class, agency.asked[0].actor_id.as_deref(), agency.asked[0].action_type.as_str()),
+        (InterventionClass::RequestMotivation, Some("person:keeper"), "example:tend_beacon")
+    );
+    let req_unassigned = occurrence(&dom, &a_unassigned, "example:tend").request_ids[0].clone();
+    assert_eq!(text(&rep.routed_requests[0], "outcome"), "refused:AGENCY_DECLINES");
+    assert_eq!(world.command_status(&format!("{SESSION}:request:{req_unassigned}")).unwrap_err().code, ErrorCode::UnknownReference);
+    assert_eq!(entity_attr(&world, "beacon:1", "tended_by"), None);
+    assert!(dom.instances[&b].occurrences.is_empty());
+
+    // Assign execution authority over `example:tend_beacon` for `person:keeper` to `example:keeper_watch` (and also
+    // for the unfuelled check's graph on a separate tick later).
+    comp.assign_execution_authority("example:tend_beacon", Some("person:keeper"), "example:keeper_watch").unwrap();
+
+    // Tick 3: agency:1 submits both `example:tend_beacon` (fenced at B3!) and `core:emit` (still agency:1's decision
+    // authority!) for person:keeper; meanwhile `example:duty_fuelled` triggers `example:keeper_watch`, whose request
+    // goes directly to EDICT without asking agency:1.
+    agency.next_intents = vec![
+        Intent {
+            operation_id: "agency:tend:fenced".into(),
+            issuer_id: "agency:1".into(),
+            actor_ref: Some("person:keeper".into()),
+            action_type: "example:tend_beacon".into(),
+            schema_version: 1,
+            effective_tick: Some(3),
+            expected_revisions: Default::default(),
+            execution_epoch: Some(1),
+            parameters: Value::map([("target", s("beacon:1"))]),
+        },
+        Intent {
+            operation_id: "agency:patrol:ok".into(),
+            issuer_id: "agency:1".into(),
+            actor_ref: Some("person:keeper".into()),
+            action_type: "core:emit".into(),
+            schema_version: 1,
+            effective_tick: Some(3),
+            expected_revisions: Default::default(),
+            execution_epoch: Some(1),
+            parameters: Value::map([("event_type", s("example:keeper_patrol"))]),
+        },
+    ];
+    world.submit_command(&cmd("host:duty", "core:emit", Value::map([("event_type", s("example:duty_fuelled"))]))).unwrap();
+    let rep = comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 3, 100).unwrap();
+    // B3 refused agency:1's `example:tend_beacon` and let agency:1's `core:emit` through.
+    let fenced_rc = agency.outcomes.iter().find(|r| r.operation_id == "agency:tend:fenced").expect("agency told of B3 refusal");
+    assert_eq!((fenced_rc.status, fenced_rc.code), (Status::Rejected, Some(ErrorCode::NotAuthorised)), "{fenced_rc:?}");
+    assert_eq!(world.command_status("agency:tend:fenced").unwrap_err().code, ErrorCode::UnknownReference, "fenced intent never reached EDICT");
+    assert_eq!(world.command_status("agency:patrol:ok").unwrap().status, Status::Completed, "agency:1 still decides person:keeper's other actions");
+    // B6 routed `example:keeper_watch`'s request straight to EDICT without asking agency:1.
+    assert_eq!(agency.asked.len(), 1, "agency:1 was NOT asked for the assigned graph's direct execution");
+    let (req_a, op_a, sent_a) = queued(&rep, &world);
+    assert_eq!(req_a, occurrence(&dom, &a_watch, "example:tend").request_ids[0]);
+    assert_eq!(
+        (sent_a.action_type.as_str(), sent_a.actor_ref.as_deref(), sent_a.issuer_id.as_str(), sent_a.execution_epoch, sent_a.effective_tick),
+        ("example:tend_beacon", Some("person:keeper"), format!("{SESSION}:narrative").as_str(), Some(1), Some(4)),
+        "B6 registered the partitioned execution lease and sent its epoch"
+    );
+    assert_eq!(entity_attr(&world, "beacon:1", "tended_by"), None, "not committed before tick 4");
+    assert!(dom.instances[&b].occurrences.is_empty(), "B not eligible before commit");
+
+    // Tick 4: EDICT commits `example:tend_beacon` as person:keeper; A resolves `tended`; B becomes eligible on that
+    // committed event and shared attributes and resolves `logged`.
+    let before = world.events().len();
+    comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 4, 100).unwrap();
+    let tended_ev = committed(&world, before, "example:tend_beacon");
+    assert_eq!((tended_ev.tick, tended_ev.actor_id.as_deref()), (4, Some("person:keeper")));
+    assert_eq!(world.command_status(&op_a).unwrap().status, Status::Completed);
+    assert_eq!(entity_attr(&world, "beacon:1", "tended_by"), Some(s("person:keeper")));
+    assert_eq!(entity_attr(&world, "beacon:1", "lit"), Some(true.into()));
+    assert_eq!(dom.outbox[&req_a].status, RequestStatus::Completed);
+    assert_eq!(occurrence(&dom, &a_watch, "example:tend").outcome_id.as_deref(), Some("tended"));
+    assert_eq!(dom.instances[&a_watch].status, InstanceStatus::Resolved);
+    let occ_b = occurrence(&dom, &b, "example:log_watch");
+    assert_eq!((occ_b.status, occ_b.selected_tick, occ_b.outcome_id.as_deref()), (OccurrenceStatus::Resolved, 4, Some("logged")));
+    assert_eq!(dom.instances[&b].status, InstanceStatus::Resolved);
+    assert!(dom.instances[&b].assertions.values().any(|x| x.proposition == "example:watch_confirmed" && x.active));
+
+    // EDICT's lease fence still refuses both an unauthorised issuer and the whole-actor lease holder on the
+    // partitioned operation while the partition stands.
+    for (op_id, issuer, epoch) in [("rogue:tend", "rogue:issuer", None), ("agency:direct:tend", "agency:1", Some(1))] {
+        let refused = world
+            .submit_command(&Intent {
+                operation_id: op_id.into(),
+                issuer_id: issuer.into(),
+                actor_ref: Some("person:keeper".into()),
+                action_type: "example:tend_beacon".into(),
+                schema_version: 1,
+                effective_tick: Some(5),
+                expected_revisions: Default::default(),
+                execution_epoch: epoch,
+                parameters: Value::map([("target", s("beacon:1"))]),
+            })
+            .unwrap();
+        assert_eq!((refused.status, refused.code), (Status::Rejected, Some(ErrorCode::NotAuthorised)), "{op_id}: {refused:?}");
+    }
+
+    // Tick 5: release execution authority. B3 revokes the partition at EDICT (I-14), a new request from
+    // `example:keeper_watch` goes back to agency:1, a stale epoch-1 narrative command is refused by EDICT, and
+    // agency:1's whole-actor lease covers `example:tend_beacon` again.
+    comp.release_execution_authority("example:tend_beacon", Some("person:keeper")).unwrap();
+    let a_after_release = dom.instantiate_graph("example:keeper_watch", keeper_ctx.clone(), "start:after_release").unwrap();
+    world.submit_command(&cmd("host:duty:again", "core:emit", Value::map([("event_type", s("example:duty_fuelled"))]))).unwrap();
+    let rep = comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 5, 100).unwrap();
+    assert_eq!(agency.asked.len(), 2, "after release, the graph's request goes back to agency:1");
+    let req_after = occurrence(&dom, &a_after_release, "example:tend").request_ids[0].clone();
+    assert_eq!(text(&rep.routed_requests[0], "outcome"), "refused:AGENCY_DECLINES");
+    assert_eq!(world.command_status(&format!("{SESSION}:request:{req_after}")).unwrap_err().code, ErrorCode::UnknownReference);
+    let stale = world
+        .submit_command(&Intent {
+            operation_id: "narrative:stale:epoch1".into(),
+            issuer_id: format!("{SESSION}:narrative"),
+            actor_ref: Some("person:keeper".into()),
+            action_type: "example:tend_beacon".into(),
+            schema_version: 1,
+            effective_tick: Some(6),
+            expected_revisions: Default::default(),
+            execution_epoch: Some(1),
+            parameters: Value::map([("target", s("beacon:1"))]),
+        })
+        .unwrap();
+    assert_eq!((stale.status, stale.code), (Status::Rejected, Some(ErrorCode::NotAuthorised)), "revoked epoch 1 must not pass: {stale:?}");
+    // Tick 6: with the partition revoked, agency:1's own intent of `example:tend_beacon` for person:keeper commits
+    // again under its whole-actor lease (epoch 1) through the composition.
+    agency.next_intents = vec![Intent {
+        operation_id: "agency:tend:restored".into(),
+        issuer_id: "agency:1".into(),
+        actor_ref: Some("person:keeper".into()),
+        action_type: "example:tend_beacon".into(),
+        schema_version: 1,
+        effective_tick: Some(6),
+        expected_revisions: Default::default(),
+        execution_epoch: Some(1),
+        parameters: Value::map([("target", s("beacon:1"))]),
+    }];
+    comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 6, 100).unwrap();
+    assert_eq!(
+        world.command_status("agency:tend:restored").unwrap().status,
+        Status::Completed,
+        "revocation returns example:tend_beacon to agency:1's whole-actor lease"
+    );
+
+    // Tick 7-8: reassign to `example:keeper_unfuelled` (re-granting the partition at epoch 2) and verify EDICT still
+    // enforces the precondition on unfuelled beacon:2.
+    comp.assign_execution_authority("example:tend_beacon", Some("person:keeper"), "example:keeper_unfuelled").unwrap();
+    let a_bad = dom.instantiate_graph("example:keeper_unfuelled", keeper_ctx, "start:unfuelled").unwrap();
+    world.submit_command(&cmd("host:duty:bad", "core:emit", Value::map([("event_type", s("example:duty_unfuelled"))]))).unwrap();
+    let rep = comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 7, 100).unwrap();
+    assert_eq!(agency.asked.len(), 2, "direct execution does not ask agency:1");
+    let (req_bad, op_bad, sent_bad) = queued(&rep, &world);
+    assert_eq!(sent_bad.execution_epoch, Some(2), "re-grant after revocation strictly increments the partition epoch");
+    comp.step_tick(&mut world, Some(&mut agency), Some(&mut dom), &obs, 8, 100).unwrap();
+    let r_bad = world.command_status(&op_bad).unwrap();
+    assert_eq!((r_bad.status, r_bad.code), (Status::Failed, Some(ErrorCode::PreconditionFailed)), "{r_bad:?}");
+    assert_eq!(entity_attr(&world, "beacon:2", "tended_by"), None);
+    assert_eq!(dom.outbox[&req_bad].status, RequestStatus::Failed);
+    assert_eq!(occurrence(&dom, &a_bad, "example:tend").outcome_id.as_deref(), Some("refused"));
+
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "example:tend_beacon").count(), 2);
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
