@@ -798,3 +798,205 @@ fn declared_triggers_start_two_suits_from_the_world_and_their_conflict_is_arbitr
     world.check_invariants().unwrap();
     dom.check_invariants().unwrap();
 }
+
+// ------------------------------------------------------------------------------------------------------ OM-04.T1, SYS-05 (EDICT content actions, real OMEN)
+
+/// An EDICT world whose content defines three `example:*` actions (none is a built-in command): lighting a fuelled
+/// beacon, answering a lit beacon from a tower, and tending a fuelled beacon as an actor. Stepped once at tick 1 so
+/// every entity and individual is committed before the test registers any decision lease or starts its graphs.
+fn beacon_world() -> World {
+    let mut content = Content::new();
+    for action in [
+        r#"{"id":"example:light_beacon","command":"core:emit",
+            "precondition":{"op":"eq","args":[{"attr":{"entity":{"event_field":"target"},"key":"fuelled"}},{"lit":true}]},
+            "effects":[{"type":"core:set_attr","args":{"entity":{"event_field":"target"},"key":"lit","value":{"lit":true}}}]}"#,
+        r#"{"id":"example:answer_beacon","command":"core:emit",
+            "precondition":{"op":"eq","args":[{"attr":{"entity":{"event_field":"beacon"},"key":"lit"}},{"lit":true}]},
+            "effects":[{"type":"core:set_attr","args":{"entity":{"event_field":"target"},"key":"answered","value":{"event_field":"beacon"}}}]}"#,
+        r#"{"id":"example:tend_beacon","command":"core:emit",
+            "precondition":{"op":"eq","args":[{"attr":{"entity":{"event_field":"target"},"key":"fuelled"}},{"lit":true}]},
+            "effects":[
+                {"type":"core:set_attr","args":{"entity":{"event_field":"target"},"key":"tended_by","value":{"event_field":"actor_id"}}},
+                {"type":"core:set_attr","args":{"entity":{"event_field":"target"},"key":"lit","value":{"lit":true}}}
+            ]}"#,
+    ] {
+        content.add_action(&nexus::json::parse(action).unwrap()).unwrap();
+    }
+    let mut world = World::create(WorldConfig::new("developments", 1), content).unwrap();
+    for c in [
+        cmd("setup:keeper", "core:create_individual", Value::map([("id", s("person:keeper")), ("display_name", s("Keeper"))])),
+        cmd("setup:b1", "core:create_entity", Value::map([("id", s("beacon:1")), ("type", s("site")), ("attrs", Value::map([("fuelled", true.into()), ("lit", false.into())]))])),
+        cmd("setup:b2", "core:create_entity", Value::map([("id", s("beacon:2")), ("type", s("site")), ("attrs", Value::map([("fuelled", false.into()), ("lit", false.into())]))])),
+        cmd("setup:t1", "core:create_entity", Value::map([("id", s("tower:1")), ("type", s("site")), ("attrs", Value::map([]))])),
+    ] {
+        assert_eq!(world.submit_command(&c).unwrap().status, Status::Queued);
+    }
+    world.step().unwrap();
+    world
+}
+
+fn entity_attr(world: &World, entity: &str, key: &str) -> Option<Value> {
+    world.state().entities.get(entity)?.attrs.get(key).cloned()
+}
+
+/// Development A: on `trigger_event`, asks the world for the content action `action_type` on `target` (no actor).
+fn light_beacon_graph(graph_id: &str, trigger_event: &str, action_type: &str, target: &str) -> GraphDef {
+    let mut g = GraphDef::new(graph_id, 1);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:light".into(), outcome_id: "lit".into() };
+    let mut n = NodeDef::new("example:light", "arc", NodeKind::WorldAction);
+    n.eligibility = CondExpr::EventOccurred { event_type: trigger_event.into() };
+    n.start_effects = vec![NarrativeEffect::RequestWorldAction {
+        action_type: action_type.into(),
+        actor_role: None,
+        parameters: Value::map([("target", s(target))]),
+    }];
+    n.outcomes = vec![
+        OutcomeDef { id: "lit".into(), when: CondExpr::RequestResultIs { expected: "completed".into() }, order: Some(1), effects: vec![] },
+        OutcomeDef { id: "refused".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
+    ];
+    g.add_node(n);
+    g
+}
+
+/// Development B: becomes eligible only once the world commits `example:light_beacon` and sets the context beacon's
+/// `lit` attribute to true; then asks the world for `example:answer_beacon` and resolves when EDICT commits it.
+fn answer_beacon_graph() -> GraphDef {
+    let mut g = GraphDef::new("example:beacon_response", 1);
+    let mut beacon = RoleDef::dynamic("example:beacon", "site");
+    beacon.mode = RoleMode::Context("beacon_id".into());
+    beacon.replacement_allowed = false;
+    g.add_role(beacon);
+    g.completion_condition = CondExpr::NodeOutcomeIs { node_id: "example:answer".into(), outcome_id: "answered".into() };
+    let mut n = NodeDef::new("example:answer", "arc", NodeKind::WorldAction);
+    n.roles = vec!["example:beacon".into()];
+    n.eligibility = CondExpr::All(vec![
+        CondExpr::EventOccurred { event_type: "example:light_beacon".into() },
+        CondExpr::EntityAttrEquals { role: "example:beacon".into(), key: "lit".into(), value: true.into() },
+    ]);
+    n.start_effects = vec![NarrativeEffect::RequestWorldAction {
+        action_type: "example:answer_beacon".into(),
+        actor_role: None,
+        parameters: Value::map([("target", s("tower:1")), ("beacon", s("beacon:1"))]),
+    }];
+    n.outcomes = vec![
+        OutcomeDef {
+            id: "answered".into(),
+            when: CondExpr::RequestResultIs { expected: "completed".into() },
+            order: Some(1),
+            effects: vec![NarrativeEffect::EstablishAssertion { proposition: "example:beacon_answered".into(), perspective: "settlement".into() }],
+        },
+        OutcomeDef { id: "refused".into(), when: CondExpr::RequestResultIs { expected: "failed".into() }, order: Some(2), effects: vec![] },
+    ];
+    g.add_node(n);
+    g
+}
+
+/// OM-04.T1 ("A committed outcome of one development changes the eligibility or resolution of another through shared
+/// state") and SYS-05 ("The development uses public interfaces to request any further state change") with real OMEN
+/// requesting EDICT *content actions* (not built-in commands; EDICT §14.2, NEXUS §12.3):
+///
+/// - EDICT's `Provider::describe().schemas` lists its content actions (`example:light_beacon`, `example:answer_beacon`).
+/// - An unregistered action is refused at B6 (`UNKNOWN_REFERENCE`) and never reaches EDICT.
+/// - On an unfuelled beacon (`beacon:2`), EDICT queues `example:light_beacon` and fails it `PRECONDITION_FAILED` at
+///   its tick: `lit` stays false, no `example:light_beacon` event is committed, A fails `refused`, and B stays
+///   ineligible.
+/// - On a fuelled beacon (`beacon:1`), A requests `example:light_beacon`, EDICT commits it and sets `beacon:1.lit =
+///   true`, A resolves `lit`, and B becomes eligible on that committed event and shared attribute, requests
+///   `example:answer_beacon`, and resolves `answered` once EDICT commits `tower:1.answered = "beacon:1"`.
+#[test]
+fn a_development_requests_an_edict_content_action_and_another_resolves_on_the_committed_event() {
+    let mut world = beacon_world();
+    let schemas = Provider::describe(&world).schemas;
+    for action in ["example:light_beacon", "example:answer_beacon"] {
+        assert!(schemas.iter().any(|x| x == action), "EDICT registers content action {action}: {schemas:?}");
+        assert!(!edict::ops::COMMAND_TYPES.contains(&action) && action != edict::ops::EMIT, "{action} is a content action, not a built-in command");
+    }
+
+    let mut pack = ContentPack::new("example:beacons", "1");
+    pack.add_graph(light_beacon_graph("example:light_unknown", "example:try_unknown", "example:no_such_action", "beacon:1"));
+    pack.add_graph(light_beacon_graph("example:light_unfuelled", "example:try_unfuelled", "example:light_beacon", "beacon:2"));
+    pack.add_graph(light_beacon_graph("example:light_fuelled", "example:alarm", "example:light_beacon", "beacon:1"));
+    pack.add_graph(answer_beacon_graph());
+    let mut dom = domain(&world, "beacons", pack);
+    let a_unknown = dom.instantiate_graph("example:light_unknown", BTreeMap::new(), "start:unknown").unwrap();
+    let a_unfuelled = dom.instantiate_graph("example:light_unfuelled", BTreeMap::new(), "start:unfuelled").unwrap();
+    let a_fuelled = dom.instantiate_graph("example:light_fuelled", BTreeMap::new(), "start:fuelled").unwrap();
+    let b = dom.instantiate_graph("example:beacon_response", BTreeMap::from([("beacon_id".into(), s("beacon:1"))]), "start:b").unwrap();
+    let mut comp = composition(&world, &dom, None);
+
+    // Tick 2: an undefined content action is refused at B6 (UNKNOWN_REFERENCE); EDICT never sees it.
+    world.submit_command(&cmd("host:unknown", "core:emit", Value::map([("event_type", s("example:try_unknown"))]))).unwrap();
+    let rep = step(&mut comp, &mut world, &mut dom, 2);
+    let req_unknown = occurrence(&dom, &a_unknown, "example:light").request_ids[0].clone();
+    assert_eq!(rep.routed_requests.len(), 1, "{:?}", rep.routed_requests);
+    assert_eq!(
+        (text(&rep.routed_requests[0], "request_id"), text(&rep.routed_requests[0], "outcome")),
+        (req_unknown.as_str(), "UNKNOWN_REFERENCE")
+    );
+    assert_eq!(occurrence(&dom, &a_unknown, "example:light").outcome_id.as_deref(), Some("refused"));
+    assert_eq!(world.command_status(&format!("{SESSION}:request:{req_unknown}")).unwrap_err().code, ErrorCode::UnknownReference);
+    assert!(dom.instances[&b].occurrences.is_empty(), "B stays ineligible");
+
+    // Tick 3: A requests `example:light_beacon` for unfuelled beacon:2; B6 routes it queued for tick 4.
+    world.submit_command(&cmd("host:unfuelled", "core:emit", Value::map([("event_type", s("example:try_unfuelled"))]))).unwrap();
+    let rep = step(&mut comp, &mut world, &mut dom, 3);
+    let (req_bad, op_bad, sent_bad) = queued(&rep, &world);
+    assert_eq!((sent_bad.action_type.as_str(), sent_bad.effective_tick), ("example:light_beacon", Some(4)));
+    assert_eq!(sent_bad.parameters.get("target"), Some(&s("beacon:2")));
+
+    // Tick 4: EDICT checks the precondition and refuses beacon:2; no event, no attr change, B still ineligible.
+    step(&mut comp, &mut world, &mut dom, 4);
+    let r_bad = world.command_status(&op_bad).unwrap();
+    assert_eq!((r_bad.status, r_bad.code), (Status::Failed, Some(ErrorCode::PreconditionFailed)), "{r_bad:?}");
+    assert_eq!(entity_attr(&world, "beacon:2", "lit"), Some(false.into()));
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "example:light_beacon").count(), 0);
+    assert_eq!(dom.outbox[&req_bad].status, RequestStatus::Failed);
+    assert_eq!(occurrence(&dom, &a_unfuelled, "example:light").outcome_id.as_deref(), Some("refused"));
+    assert!(dom.instances[&b].occurrences.is_empty(), "a refused content action does not open B");
+
+    // Tick 5: alarm fires; A selects and requests `example:light_beacon` on fuelled beacon:1; B6 routes it for tick 6.
+    world.submit_command(&cmd("host:alarm", "core:emit", Value::map([("event_type", s("example:alarm"))]))).unwrap();
+    let rep = step(&mut comp, &mut world, &mut dom, 5);
+    let (req_a, op_a, sent_a) = queued(&rep, &world);
+    assert_eq!(req_a, occurrence(&dom, &a_fuelled, "example:light").request_ids[0]);
+    assert_eq!(
+        (sent_a.action_type.as_str(), sent_a.effective_tick, sent_a.actor_ref.as_deref()),
+        ("example:light_beacon", Some(6), None)
+    );
+    assert_eq!(sent_a.parameters.get("target"), Some(&s("beacon:1")));
+    assert_eq!(entity_attr(&world, "beacon:1", "lit"), Some(false.into()), "not committed before tick 6");
+    assert!(dom.instances[&b].occurrences.is_empty(), "B is not eligible before EDICT commits A's content action");
+
+    // Tick 6: EDICT commits `example:light_beacon` and sets beacon:1.lit = true; A resolves `lit`; at B5 B becomes
+    // eligible on that committed event and shared attribute, selects, and requests `example:answer_beacon` for tick 7.
+    let before = world.events().len();
+    let rep = step(&mut comp, &mut world, &mut dom, 6);
+    let lit_ev = committed(&world, before, "example:light_beacon");
+    assert_eq!(lit_ev.tick, 6);
+    assert_eq!(world.command_status(&op_a).unwrap().status, Status::Completed);
+    assert_eq!(entity_attr(&world, "beacon:1", "lit"), Some(true.into()), "EDICT applied the content action's effect");
+    assert_eq!(dom.outbox[&req_a].status, RequestStatus::Completed);
+    assert_eq!(occurrence(&dom, &a_fuelled, "example:light").outcome_id.as_deref(), Some("lit"));
+    assert_eq!(dom.instances[&a_fuelled].status, InstanceStatus::Resolved);
+    let occ_b = occurrence(&dom, &b, "example:answer");
+    assert_eq!((occ_b.status, occ_b.selected_tick), (OccurrenceStatus::Active, 6), "B became eligible on the committed content action");
+    let (req_b, op_b, sent_b) = queued(&rep, &world);
+    assert_eq!(req_b, occ_b.request_ids[0]);
+    assert_eq!((sent_b.action_type.as_str(), sent_b.effective_tick), ("example:answer_beacon", Some(7)));
+
+    // Tick 7: EDICT commits `example:answer_beacon` and sets tower:1.answered = "beacon:1"; B resolves `answered`.
+    let before = world.events().len();
+    step(&mut comp, &mut world, &mut dom, 7);
+    assert_eq!(committed(&world, before, "example:answer_beacon").tick, 7);
+    assert_eq!(world.command_status(&op_b).unwrap().status, Status::Completed);
+    assert_eq!(entity_attr(&world, "tower:1", "answered"), Some(s("beacon:1")), "B's content action committed its effect");
+    assert_eq!(dom.outbox[&req_b].status, RequestStatus::Completed);
+    let occ_b = occurrence(&dom, &b, "example:answer");
+    assert_eq!((occ_b.status, occ_b.outcome_id.as_deref()), (OccurrenceStatus::Resolved, Some("answered")));
+    assert_eq!(dom.instances[&b].status, InstanceStatus::Resolved);
+    assert!(dom.instances[&b].assertions.values().any(|x| x.proposition == "example:beacon_answered" && x.active));
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "example:light_beacon").count(), 1);
+    assert_eq!(world.events().iter().filter(|e| e.event_type == "example:answer_beacon").count(), 1);
+    world.check_invariants().unwrap();
+    dom.check_invariants().unwrap();
+}
