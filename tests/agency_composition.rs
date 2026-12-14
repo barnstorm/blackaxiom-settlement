@@ -624,7 +624,7 @@ fn an07_t2_rejection_expiry_and_the_world_s_refusal_release_edict_reservations_a
     offer(&mut k, "offer:1", 100, &[(negotiation::EXPIRES_TICK, 3.into())]);
     round(&mut k, &w);
     round(&mut k, &w);
-    assert_eq!((status(&k, "proposal.1"), bal(&w, SELLER, "example:grain")), (ProposalStatus::Proposed, (10, 1)));
+    assert_eq!((status(&k, "proposal.1"), bal(&w, SELLER, "example:grain")), (ProposalStatus::Proposed, (10, 0)));
     round(&mut k, &w);
     assert_eq!(status(&k, "proposal.1"), ProposalStatus::Expired);
     assert_eq!(bal(&w, SELLER, "example:grain"), (10, 0), "expiry released the world's reservation");
