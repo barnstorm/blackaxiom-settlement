@@ -6,11 +6,11 @@ use animus::beliefs::Observation;
 use animus::{ActionIntent, ActionOutcome, AgentRecord, AnimusKernel, CollectiveAgent, IntentStatus, KernelConfig};
 use edict::{Content, World, WorldConfig};
 use nexus::{
-    Barrier, ComponentCheckpoint, CoordinatedCheckpoint, Coordinator, CoordinatorLimits, Frontier,
+    Barrier, ComponentCheckpoint, CoordinatedCheckpoint, Coordinator, CoordinatorLimits, Event, Frontier,
     Intent, Observer, Revision, Result, Status, Tick, TxDecision, Value,
 };
 use omen::logic::{CondExpr, TriBool};
-use omen::provider::{ProviderWorldEvent, WorldView};
+use omen::provider::WorldView;
 use omen::{
     ContentPack, ControlPolicy, DomainConfig, GraphDef, NarrativeEffect, NodeDef, NodeKind,
     ObligationDef, ObligationStatus, OmenDomain, OutcomeDef, RoleDef,
@@ -79,7 +79,7 @@ fn cmd(id: &str, actor: Option<&str>, ty: &str, params: Value) -> Intent {
         action_type: ty.into(),
         schema_version: 1,
         effective_tick: None,
-        expected_revision: None,
+        expected_revisions: Default::default(),
         execution_epoch: None,
         parameters: params,
     }
@@ -130,13 +130,9 @@ impl<'a> WorldView for EdictWorldView<'a> {
     fn fact(&self, key: &str) -> Option<Value> {
         self.0.state().rec("facts", key).and_then(|r| r.get("value")).cloned()
     }
-    fn events_since(&self, after_cursor: u64) -> Vec<ProviderWorldEvent> {
-        self.0
-            .events()
-            .iter()
-            .filter(|e| e.sequence > after_cursor)
-            .map(|e| ProviderWorldEvent { sequence: e.sequence, tick: e.tick, event_type: e.event_type.clone(), payload: e.payload.clone() })
-            .collect()
+    fn events_since(&self, after_cursor: u64) -> Vec<Event> {
+        // The world's committed events as they are: one event type for every part (rule 2).
+        self.0.events().iter().filter(|e| e.sequence > after_cursor).cloned().collect()
     }
 }
 
@@ -358,13 +354,23 @@ impl SettlementSim {
         })
     }
 
-    /// Hot-loads a SCRIBE-compiled binary `.cngb` package into OMEN against the live EDICT world.
-    pub fn load_cngb(&mut self, path: &str) -> Result<()> {
-        let bytes = std::fs::read(path)
+    /// Hot-loads a narrative into OMEN against the live EDICT world: the readable content pack a host reads
+    /// (what `omen::load::content_pack` loads; SCRIBE's `.cngpack.json` export). No editor code takes part.
+    pub fn load_pack(&mut self, path: &str) -> Result<()> {
+        let text = std::fs::read_to_string(path)
             .map_err(|e| nexus::NexusError::new(nexus::ErrorCode::UnknownReference, format!("read {path}: {e}")))?;
-        let pkg = scribe::PortablePackage::decode_binary(&bytes)?;
-        let pack = pkg.lower_to_omen()?;
+        let pack = omen::load::content_pack(&nexus::json::parse(&text)?)?;
+        self.load_omen_pack(pack)
+    }
+
+    /// The name hosts know (kept so no host changes): the file is the readable pack, not a binary.
+    pub fn load_cngb(&mut self, path: &str) -> Result<()> {
+        self.load_pack(path)
+    }
+
+    fn load_omen_pack(&mut self, pack: omen::ContentPack) -> Result<()> {
         let caps = EdictWorldView(&self.world).capabilities();
+        let pack_hash = omen::OmenDomain::validate_content(&pack).manifest_hash;
         let mut omen = OmenDomain::create_domain(DomainConfig::new("settlement_omen", "settlement", self.seed), pack, &caps)?;
         let mut graph_instances = BTreeMap::new();
         let gids: Vec<String> = omen.content.graphs.keys().cloned().collect();
@@ -373,7 +379,7 @@ impl SettlementSim {
             graph_instances.insert(gid, iid);
         }
         omen.process_epoch(&EdictWorldView(&self.world), 32)?;
-        self.pack_hash = pkg.package_hash;
+        self.pack_hash = pack_hash;
         self.omen = omen;
         self.graph_instances = graph_instances;
         Ok(())
@@ -423,7 +429,7 @@ impl SettlementSim {
                 tick: next_tick,
                 source: "edict".into(),
                 confidence: 1000,
-                expiry_tick: None,
+                expiry_tick: None, evidence: nexus::Value::Null
             });
 
             // Build candidate actions from the 10 action types and score with ORACLE UtilityEvaluator
@@ -518,7 +524,7 @@ impl SettlementSim {
                     }
                 }
                 if let Some((need, delta)) = need_sat {
-                    let epoch = self.animus.fidelity.leases[&pid].epoch;
+                    let epoch = self.animus.fidelity.leases.current(&pid).map_or(1, |l| l.epoch);
                     let _ = self.animus.submit_intent(ActionIntent {
                         intent_id: intent.operation_id.clone(),
                         agent_id: pid.clone(),

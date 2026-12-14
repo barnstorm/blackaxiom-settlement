@@ -35,11 +35,12 @@ fn settlement_runs_deterministically_across_all_five_engines() {
     a.world.check_invariants().unwrap();
     a.omen.check_invariants().unwrap();
 
-    // Load SCRIBE-compiled .cngb package and verify live explain_candidate traces
-    let cngb_path = "../blackaxiom-game/packs/settlement.cngb";
-    if std::path::Path::new(cngb_path).exists() {
+    // Load the readable narrative pack a host reads (what SCRIBE exports) with OMEN alone, and verify live
+    // explain_candidate traces. No editor code takes part.
+    let pack_path = "../blackaxiom-game/packs/settlement.cngpack.json";
+    if std::path::Path::new(pack_path).exists() {
         let mut s = SettlementSim::new(42).unwrap();
-        s.load_cngb(cngb_path).unwrap();
+        s.load_pack(pack_path).unwrap();
         let snap = s.snapshot_json();
         let graphs = snap.get("graphs").unwrap().as_list().unwrap();
         assert_eq!(graphs.len(), 3);

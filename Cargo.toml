@@ -13,4 +13,3 @@ blackaxiom-edict = { path = "../blackaxiom-edict" }
 blackaxiom-oracle = { path = "../blackaxiom-oracle" }
 blackaxiom-animus = { path = "../blackaxiom-animus" }
 blackaxiom-omen = { path = "../blackaxiom-omen" }
-blackaxiom-scribe = { path = "../blackaxiom-scribe" }
