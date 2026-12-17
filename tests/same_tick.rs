@@ -18,7 +18,7 @@ fn eat_action() -> AgentActionDef {
     AgentActionDef {
         id: "action:eat".into(),
         preconditions: GoapState::new(),
-        predicted_effects: GoapState::from([("agent.fed".to_string(), true.into())]),
+        predicted_effects: GoapState::from([("agent.fed".into(), true.into())]),
         cost: 1,
         duration_ticks: 1,
         required_capabilities: BTreeSet::new(),
@@ -54,7 +54,7 @@ fn i07_animus_decides_inside_edicts_tick_through_the_contract() {
         expected_benefit: 0,
         estimated_cost: 0,
         risk: 0,
-        desired_state: GoapState::from([("agent.fed".to_string(), true.into())]),
+        desired_state: GoapState::from([("agent.fed".into(), true.into())]),
         min_commitment_ticks: 1,
         interruptible: true,
         need_trigger: None,
@@ -96,7 +96,7 @@ impl nexus::DecisionCollector for Shared {
     fn abort_decisions(&mut self, tx: &str) -> nexus::Result<()> {
         nexus::DecisionCollector::abort_decisions(&mut *self.0.borrow_mut(), tx)
     }
-    fn observe_events(&mut self, events: &[nexus::Event]) -> nexus::Result<()> {
+    fn observe_events(&mut self, events: &[nexus::Shared<nexus::Event>]) -> nexus::Result<()> {
         nexus::DecisionCollector::observe_events(&mut *self.0.borrow_mut(), events)
     }
     fn apply_outcome(&mut self, r: &nexus::Receipt) -> nexus::Result<()> {
@@ -119,7 +119,7 @@ fn setup() -> (World, AnimusKernel) {
     let mut kernel = AnimusKernel::new(KernelConfig::new("animus:same_tick", 1));
     kernel.goals = vec![GoalDef {
         id: "goal:fed".into(), priority_class: 1, urgency: 500, preference: 0, obligation: 0, expected_benefit: 0, estimated_cost: 0, risk: 0,
-        desired_state: GoapState::from([("agent.fed".to_string(), true.into())]), min_commitment_ticks: 1, interruptible: true,
+        desired_state: GoapState::from([("agent.fed".into(), true.into())]), min_commitment_ticks: 1, interruptible: true,
         need_trigger: None, eligibility: GoapState::new(), terms: vec![],
     }];
     kernel.actions = vec![eat_action()];

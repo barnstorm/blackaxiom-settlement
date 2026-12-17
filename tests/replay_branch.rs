@@ -88,7 +88,7 @@ fn hungry() -> AnimusKernel {
         expected_benefit: 0,
         estimated_cost: 0,
         risk: 0,
-        desired_state: GoapState::from([("agent.fed".to_string(), true.into())]),
+        desired_state: GoapState::from([("agent.fed".into(), true.into())]),
         min_commitment_ticks: 1,
         interruptible: true,
         need_trigger: None,
@@ -98,7 +98,7 @@ fn hungry() -> AnimusKernel {
     k.actions = vec![AgentActionDef {
         id: "example:eat".into(),
         preconditions: GoapState::new(),
-        predicted_effects: GoapState::from([("agent.fed".to_string(), true.into())]),
+        predicted_effects: GoapState::from([("agent.fed".into(), true.into())]),
         cost: 1,
         duration_ticks: 1,
         required_capabilities: BTreeSet::new(),

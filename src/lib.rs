@@ -132,7 +132,7 @@ impl<'a> WorldView for EdictWorldView<'a> {
     }
     fn events_since(&self, after_cursor: u64) -> Vec<Event> {
         // The world's committed events as they are: one event type for every part (rule 2).
-        self.0.events().iter().filter(|e| e.sequence > after_cursor).cloned().collect()
+        self.0.events().iter().filter(|e| e.sequence > after_cursor).map(|e| (**e).clone()).collect()
     }
 }
 

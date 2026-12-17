@@ -177,7 +177,7 @@ fn at43_edict_world_adapter_integration() {
             self.0.state().rec("facts", key).and_then(|r| r.get("value")).cloned()
         }
         fn events_since(&self, after_cursor: u64) -> Vec<nexus::Event> {
-            self.0.events().iter().filter(|e| e.sequence > after_cursor).cloned().collect()
+            self.0.events().iter().filter(|e| e.sequence > after_cursor).map(|e| (**e).clone()).collect()
         }
     }
 

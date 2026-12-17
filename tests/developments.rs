@@ -327,7 +327,7 @@ impl DecisionCollector for Decider {
     fn abort_decisions(&mut self, _tx_id: &str) -> Result<()> {
         Ok(())
     }
-    fn observe_events(&mut self, _events: &[Event]) -> Result<()> {
+    fn observe_events(&mut self, _events: &[nexus::Shared<Event>]) -> Result<()> {
         Ok(())
     }
     fn apply_outcome(&mut self, _receipt: &Receipt) -> Result<()> {
@@ -554,8 +554,8 @@ fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
     assert!(rep.routed_requests.is_empty());
 
     // The host, on seeing the change, starts the applicable graph with its context: who reviews.
-    let context = BTreeMap::from([("reviewer_id".to_string(), s("person:2"))]);
-    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:1", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(context.clone()))])).unwrap();
+    let context = BTreeMap::from([("reviewer_id".into(), s("person:2"))]);
+    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:1", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(context.clone().into()))])).unwrap();
     assert_eq!(r.status, Status::Completed);
     let inst = r.message.clone();
     assert!(dom.instances.contains_key(&inst));
@@ -578,8 +578,8 @@ fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
 
     // The context says who; the world says whether they are there. A context naming someone the world does not
     // hold binds nothing and selects nothing, and the epoch says why.
-    let nobody_context = BTreeMap::from([("reviewer_id".to_string(), s("person:nobody"))]);
-    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:2", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(nobody_context))])).unwrap();
+    let nobody_context = BTreeMap::from([("reviewer_id".into(), s("person:nobody"))]);
+    let r = NarrativeRunner::submit_narrative_input(&mut dom, "host:start:2", "core:instantiate_graph", Value::map([("graph_id", s("example:review")), ("context", Value::Map(nobody_context.into()))])).unwrap();
     let nobody = r.message.clone();
     let rep = step(&mut comp, &mut world, &mut dom, 3);
     let epoch = rep.narrative_epoch.as_ref().unwrap();
@@ -1026,7 +1026,7 @@ impl DecisionCollector for LeasedAgency {
     fn abort_decisions(&mut self, _tx_id: &str) -> Result<()> {
         Ok(())
     }
-    fn observe_events(&mut self, _events: &[Event]) -> Result<()> {
+    fn observe_events(&mut self, _events: &[nexus::Shared<Event>]) -> Result<()> {
         Ok(())
     }
     fn apply_outcome(&mut self, receipt: &Receipt) -> Result<()> {

@@ -112,11 +112,11 @@ fn goal(id: &str, priority_class: i64, eligible: &str, desired: &str) -> GoalDef
         expected_benefit: 50,
         estimated_cost: 0,
         risk: 0,
-        desired_state: BTreeMap::from([(desired.to_string(), Value::Bool(true))]),
+        desired_state: BTreeMap::from([(desired.into(), Value::Bool(true))]),
         min_commitment_ticks: 0,
         interruptible: true,
         need_trigger: None,
-        eligibility: BTreeMap::from([(eligible.to_string(), Value::Bool(true))]),
+        eligibility: BTreeMap::from([(eligible.into(), Value::Bool(true))]),
         terms: Vec::new(),
     }
 }
@@ -124,8 +124,8 @@ fn goal(id: &str, priority_class: i64, eligible: &str, desired: &str) -> GoalDef
 fn action(id: &str, cost: i64, caps: &[&str], pre: &[&str], eff: &str) -> AgentActionDef {
     AgentActionDef {
         id: id.into(),
-        preconditions: pre.iter().map(|k| (k.to_string(), Value::Bool(true))).collect(),
-        predicted_effects: BTreeMap::from([(eff.to_string(), Value::Bool(true))]),
+        preconditions: pre.iter().map(|k| (k.into(), Value::Bool(true))).collect(),
+        predicted_effects: BTreeMap::from([(eff.into(), Value::Bool(true))]),
         cost,
         duration_ticks: 1,
         required_capabilities: caps.iter().map(|c| c.to_string()).collect::<BTreeSet<_>>(),
@@ -502,13 +502,13 @@ fn message(k: &AnimusKernel, id: &str, agent: &str, kind: &str, parameters: Valu
 /// committed by the world's `example:trade`.
 fn offer(k: &mut AnimusKernel, id: &str, price: i64, extra: &[(&str, Value)]) {
     let mut p = BTreeMap::from([
-        (negotiation::COUNTERPARTY.to_string(), s(BUYER)),
-        (negotiation::TERMS.to_string(), terms(price)),
-        (negotiation::COMMIT_ACTION.to_string(), s("example:trade")),
-        (negotiation::RESERVATIONS.to_string(), Value::List(vec![s("example:grain")])),
+        (negotiation::COUNTERPARTY.into(), s(BUYER)),
+        (negotiation::TERMS.into(), terms(price)),
+        (negotiation::COMMIT_ACTION.into(), s("example:trade")),
+        (negotiation::RESERVATIONS.into(), Value::List(vec![s("example:grain")])),
     ]);
-    p.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-    let m = message(k, id, SELLER, negotiation::PROPOSE, Value::Map(p));
+    p.extend(extra.iter().map(|(k, v)| (k.into(), v.clone())));
+    let m = message(k, id, SELLER, negotiation::PROPOSE, Value::Map(p.into()));
     k.submit_intent(m).unwrap();
 }
 
