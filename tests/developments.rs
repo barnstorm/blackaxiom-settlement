@@ -447,7 +447,7 @@ fn a_hold_om_en_requests_is_admitted_by_edict_and_refuses_the_named_operation() 
         (hold_id.as_str(), "person:1", holder.as_str(), "must testify")
     );
     assert_eq!(sent.parameters.get("refuses"), Some(&refuses));
-    assert_eq!(dom.outbox[&hold].status, RequestStatus::Pending, "the world has not answered yet");
+    assert_eq!(dom.outbox[&hold].status, RequestStatus::Dispatched, "sent (OMEN 16.2), and the world has not answered yet");
     assert_eq!(rep.routed_requests.len(), 1, "the hold is the one world request of the tick: {:?}", rep.routed_requests);
     let hearing = dom.read_pending_requests(Some("host")).into_iter().find(|r| r.action_type == "example:hold_hearing").map(|r| r.request_id).expect("the hearing is the host's to answer");
 
