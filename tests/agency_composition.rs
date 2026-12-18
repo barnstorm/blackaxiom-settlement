@@ -161,6 +161,7 @@ fn watch_kernel(world: &World, guards: &[&str], policy: CollectiveFailurePolicy)
         recipients: animus::PerceptionRecipients::Visible,
         expires_after: None,
         evidence_fields: Vec::new(),
+        repeat: Default::default(),
     });
     let instance = Provider::describe(world).instance_id;
     for g in guards {
