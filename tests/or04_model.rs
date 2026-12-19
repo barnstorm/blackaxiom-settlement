@@ -412,7 +412,7 @@ fn or04_t3_evaluation_and_disposal_leave_edict_unchanged_and_an_obsolete_frontie
         x.advance_to(6, None).unwrap();
     }
     assert_eq!(fingerprint(&w), fingerprint(&twin), "the world diverged from a twin that never had a model");
-    assert_eq!(w.state().accounts["account:mine"].balance("example:ore"), twin.state().accounts["account:mine"].balance("example:ore"));
+    assert_eq!(w.state().balance("account:mine", "example:ore"), twin.state().balance("account:mine", "example:ore"));
 
     // The source frontier is obsolete now, and the model says so.
     assert!(model.is_stale(&w).unwrap(), "a model built at tick 3 did not detect that the world moved to tick 6");

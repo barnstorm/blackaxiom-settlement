@@ -295,7 +295,7 @@ fn an01_sys03_a_collective_delegates_over_edict_and_its_members_answer_by_their_
     let watch = &k.collectives[WATCH];
     assert_eq!(watch.active_goal.as_deref(), Some("goal:secure_gate"), "chosen from what it may read");
     assert_eq!(watch.shared_plan_steps, vec!["example:inspect_gate", "example:bar_gate"], "planned by the agency's own stages");
-    assert_eq!(k.beliefs[WATCH].get("vault", "threat"), &Value::Unknown, "nothing it may not read reached it");
+    assert_eq!(k.beliefs[WATCH].get("vault", "threat"), Value::Unknown, "nothing it may not read reached it");
     assert_eq!(assignment(&k, "assignment.0"), is(A, "example:inspect_gate", AssignmentStatus::Declined));
     assert_eq!(asked_of(0), answer(A, "example:inspect_gate", ASSIGNMENT_DECLINE), "guard_a's own policy declined");
     assert_eq!(asked_of(1), answer(B, "example:inspect_gate", ASSIGNMENT_ACCEPT), "guard_b's answer was the host chooser's");
@@ -326,7 +326,7 @@ fn an01_sys03_a_collective_delegates_over_edict_and_its_members_answer_by_their_
     step(&mut comp, &mut world, &mut k);
     assert_eq!(asked_of(4), answer(B, "example:bar_gate", ASSIGNMENT_ACCEPT));
     assert_eq!(assignment(&k, "assignment.4"), is(B, "example:bar_gate", AssignmentStatus::Fulfilled));
-    assert_eq!(world.state().accounts["acct:gate_store"].balance("example:plank"), 0, "the world spent the plank, once");
+    assert_eq!(world.state().balance("acct:gate_store", "example:plank"), 0, "the world spent the plank, once");
     assert!(k.collectives[WATCH].shared_plan.iter().all(|t| t.status == AssignmentStatus::Fulfilled), "{:?}", k.collectives[WATCH].shared_plan);
     assert!(!k.intents.values().any(|i| i.agent_id == A), "guard_a, who declined, was made to do nothing");
 
@@ -339,7 +339,7 @@ fn an01_sys03_a_collective_delegates_over_edict_and_its_members_answer_by_their_
     for _ in 0..3 {
         step(&mut comp, &mut world, &mut k);
     }
-    assert_eq!(k.beliefs[WATCH].get("gate", "threat"), &Value::Bool(false));
+    assert_eq!(k.beliefs[WATCH].get("gate", "threat"), Value::Bool(false));
     assert_eq!(k.assignments.len(), assigned, "nothing more is delegated once the threat is gone");
     assert_eq!(world.events().iter().filter(|e| e.event_type == "example:bar_gate" || e.event_type == "resource.consumed").count(), 1, "barred once");
     world.check_invariants().unwrap();
@@ -373,7 +373,7 @@ fn an01_a_step_the_world_refuses_makes_the_collective_replan() {
     let backup: Vec<_> = world.events().iter().filter(|e| e.event_type == "example:bar_gate_backup").collect();
     assert_eq!(backup.len(), 1, "the new plan's step was committed by the world, once");
     assert!(k.collectives[WATCH].shared_plan.iter().all(|s| s.status == AssignmentStatus::Fulfilled));
-    assert_eq!(world.state().accounts["acct:gate_store"].balance("example:plank"), 0);
+    assert_eq!(world.state().balance("acct:gate_store", "example:plank"), 0);
     world.check_invariants().unwrap();
 }
 
@@ -545,8 +545,8 @@ fn status(k: &AnimusKernel, p: &str) -> ProposalStatus {
 
 fn bal(w: &Shared, acct: &str, r: &str) -> (i64, i64) {
     let w = w.0.borrow();
-    let a = &w.state().accounts[acct];
-    (a.balance(r), a.balance(r) - a.available(r))
+    let a = w.state();
+    (a.balance(acct, r), a.balance(acct, r) - a.available(acct, r))
 }
 
 /// AN-07.T1 "Two subjects with different preferences can propose, reject, revise and accept an offer." and T2's

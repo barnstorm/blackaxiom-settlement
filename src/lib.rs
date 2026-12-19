@@ -108,11 +108,11 @@ impl<'a> WorldView for EdictWorldView<'a> {
         self.0.state().rec("individuals", id).map(|r| r.get("status").and_then(Value::as_str) == Some("active"))
     }
     fn entity_attr(&self, id: &str, key: &str) -> Option<Value> {
-        self.0.state().entities.get(id)?.attrs.get(key).cloned()
+        self.0.state().attr(id, key)
     }
     fn entities_of_type(&self, etype: &str) -> Vec<String> {
         if etype == "individual" {
-            self.0.state().recs("individuals").map(|(k, _)| k.clone()).collect()
+            self.0.state().recs("individuals").map(|(k, _)| k.to_string()).collect()
         } else {
             vec![]
         }
@@ -418,9 +418,9 @@ impl SettlementSim {
                 (ag.location.clone().unwrap_or_else(|| "place:capital".into()), h, f, ag.archetype.clone())
             };
 
-            let food = self.world.state().accounts.get(&aid).map_or(0, |a| a.available(FOOD));
-            let timber = self.world.state().accounts.get(&aid).map_or(0, |a| a.available(TIMBER));
-            let ore = self.world.state().accounts.get(&aid).map_or(0, |a| a.available(ORE));
+            let food = self.world.state().available(&aid, FOOD);
+            let timber = self.world.state().available(&aid, TIMBER);
+            let ore = self.world.state().available(&aid, ORE);
             let _ = self.animus.push_observation(Observation {
                 recipient: pid.clone(),
                 subject: aid.clone(),
@@ -637,12 +637,11 @@ impl SettlementSim {
                 for i in 1..=20 {
                     let pid = format!("person:{i}");
                     if self.world.state().rec("individuals", &pid).and_then(|r| r.get("place_id")).and_then(Value::as_str) == Some(*id) {
-                        if let Some(a) = self.world.state().accounts.get(&format!("account:{pid}")) {
-                            food += a.balance(FOOD);
-                            timber += a.balance(TIMBER);
-                            ore += a.balance(ORE);
-                            currency += a.balance(CURRENCY);
-                        }
+                        let account_id = format!("account:{pid}");
+                        food += self.world.state().balance(&account_id, FOOD);
+                        timber += self.world.state().balance(&account_id, TIMBER);
+                        ore += self.world.state().balance(&account_id, ORE);
+                        currency += self.world.state().balance(&account_id, CURRENCY);
                     }
                 }
                 Value::map([
@@ -669,7 +668,7 @@ impl SettlementSim {
                 let aid = format!("account:{pid}");
                 let (fid, fname) = FACTIONS[(i - 1) % 3];
                 let ag = &self.animus.agents[&pid];
-                let acct = &self.world.state().accounts[&aid];
+                let state = self.world.state();
                 Value::map([
                     ("id", s(&pid)),
                     ("name", s(&format!("Agent {i}"))),
@@ -679,10 +678,10 @@ impl SettlementSim {
                     ("location", s(ag.location.as_deref().unwrap_or("place:capital"))),
                     ("hunger", ag.needs.get("hunger").copied().unwrap_or(0).into()),
                     ("fatigue", ag.needs.get("fatigue").copied().unwrap_or(0).into()),
-                    ("food", acct.balance(FOOD).into()),
-                    ("timber", acct.balance(TIMBER).into()),
-                    ("ore", acct.balance(ORE).into()),
-                    ("currency", acct.balance(CURRENCY).into()),
+                    ("food", state.balance(&aid, FOOD).into()),
+                    ("timber", state.balance(&aid, TIMBER).into()),
+                    ("ore", state.balance(&aid, ORE).into()),
+                    ("currency", state.balance(&aid, CURRENCY).into()),
                     ("last_action", s(self.last_actions.get(&pid).map(String::as_str).unwrap_or("idle"))),
                 ])
             })

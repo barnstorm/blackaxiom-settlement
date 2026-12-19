@@ -69,7 +69,7 @@ fn i07_animus_decides_inside_edicts_tick_through_the_contract() {
     world.set_decision_hook(Box::new(CollectorHook::new(kernel, "edict:same_tick")));
     world.step().unwrap();
     assert_eq!(world.tick(), 2);
-    assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3, "the actor's intent was resolved in the tick it was decided");
+    assert_eq!(world.state().balance("acct:1", "example:food"), 3, "the actor's intent was resolved in the tick it was decided");
     let intent_id = world.state().receipts.keys().find(|id| id.starts_with("intent.")).expect("the kernel's intent left a receipt").clone();
     let receipt = world.command_status(&intent_id).unwrap();
     assert_eq!(receipt.status, nexus::Status::Completed, "{receipt:?}");
@@ -77,7 +77,7 @@ fn i07_animus_decides_inside_edicts_tick_through_the_contract() {
     // A second tick: the hook is cloned with the world's state only through boxed_clone; here the same hook keeps
     // running and has nothing more to do (the goal is met as far as the actor believes).
     world.step().unwrap();
-    assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3, "no second helping: the actor acts on what it believes");
+    assert_eq!(world.state().balance("acct:1", "example:food"), 3, "no second helping: the actor acts on what it believes");
     let _ = Observer::unrestricted("test");
 }
 use std::rc::Rc;
@@ -138,14 +138,14 @@ fn i08_a_failed_tick_rolls_the_world_back_and_discards_the_collector_provisional
     kernel.0.borrow_mut().pause().unwrap();
     let hook = CollectorHook::new(kernel.clone(), "edict:same_tick");
     world.set_decision_hook(Box::new(hook));
-    let before = (world.tick(), world.state().accounts["acct:1"].balance("example:food"), world.state_hash());
+    let before = (world.tick(), world.state().balance("acct:1", "example:food"), world.state_hash());
     let err = world.step().unwrap_err();
     assert_eq!(err.code, nexus::ErrorCode::InvalidTransition, "the kernel refused to step: {err}");
-    assert_eq!((world.tick(), world.state().accounts["acct:1"].balance("example:food"), world.state_hash()), before, "the world is as it was before the tick");
+    assert_eq!((world.tick(), world.state().balance("acct:1", "example:food"), world.state_hash()), before, "the world is as it was before the tick");
     world.check_invariants().unwrap();
     // Resume the kernel: the next tick decides and commits cleanly (the aborted cycle left nothing behind).
     kernel.0.borrow_mut().start().unwrap();
     world.step().unwrap();
-    assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3, "after the failed tick the next one commits");
+    assert_eq!(world.state().balance("acct:1", "example:food"), 3, "after the failed tick the next one commits");
 }
 

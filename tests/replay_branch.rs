@@ -180,7 +180,7 @@ fn recorded_run() -> Run {
     // What happened, as the engines hold it.
     let ate: Vec<(i64, Option<&str>)> = world.events().iter().filter(|e| e.event_type == "resource.consumed").map(|e| (e.tick, e.actor_id.as_deref())).collect();
     assert_eq!(ate, vec![(2, Some(ACTOR)), (3, Some(ACTOR))], "the person ate at ticks 2 and 3, by the agency's decisions");
-    assert_eq!(world.state().accounts["acct:person:1"].balance("example:food"), 1);
+    assert_eq!(world.state().balance("acct:person:1", "example:food"), 1);
     let shortage = world.events().iter().find(|e| e.event_type == "example:shortage").unwrap();
     let sent = world.events().iter().find(|e| e.event_type == "example:relief_sent").expect("the relief was sent");
     assert_eq!((shortage.tick, sent.tick), (3, 4), "F5: asked at tick 3's B6, committed at tick 4");
@@ -235,14 +235,14 @@ fn i18_a_recorded_three_engine_run_replays_into_an_edict_branch_clone_with_simul
     assert_eq!(reports, run.reports, "the same reports, tick by tick");
     assert_eq!(fingerprint(&branch), fingerprint(&run.world), "the branch reached the world the run reached");
     assert_eq!(branch.events(), run.world.events());
-    assert_eq!(branch.state().accounts["acct:person:1"].balance("example:food"), 1);
+    assert_eq!(branch.state().balance("acct:person:1", "example:food"), 1);
     assert_eq!(fingerprint(&run.start), source, "the world the branch was taken from is not changed");
     assert_eq!((fingerprint(&run.world), run.kernel.state_hash(), run.dom.state_hash()), live, "no live engine was asked");
 
     // The branch is the branch's own: what it does next reaches neither the source nor the live world.
     branch.submit_command(&cmd("branch:more", "core:produce", Value::map([("account", s("acct:person:1")), ("resource", s("example:food")), ("quantity", 9.into())]))).unwrap();
     branch.step().unwrap();
-    assert_eq!(branch.state().accounts["acct:person:1"].balance("example:food"), 10);
+    assert_eq!(branch.state().balance("acct:person:1", "example:food"), 10);
     assert_eq!(fingerprint(&run.start), source);
     assert_eq!(fingerprint(&run.world), live.0);
 

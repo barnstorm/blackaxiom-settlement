@@ -487,7 +487,7 @@ fn a_hold_om_en_requests_is_admitted_by_edict_and_refuses_the_named_operation() 
     assert_eq!(world.events().iter().filter(|e| e.event_type == "individual.deactivated").count(), 0, "the person was not deactivated");
     assert_eq!(world.state().rec("individuals", "person:1").unwrap().get("status"), Some(&s("active")));
     assert_eq!(world.command_status("host:account").unwrap().status, Status::Completed);
-    assert!(world.state().accounts.contains_key("acct:1"));
+    assert!(world.state().account("acct:1").is_some());
     assert_eq!(dom.instances[&inst].status, InstanceStatus::Resolved);
     assert!(dom.holds.is_empty());
     let (release, op_release, sent) = queued(&rep, &world);
@@ -574,7 +574,7 @@ fn a_host_starts_a_graph_with_its_context_when_the_world_changes() {
     assert!(rep.routed_requests.is_empty(), "{:?}", rep.routed_requests);
     // The event that moved the host was committed before the instance existed: it does not reach the instance.
     let trace = dom.explain_selection(&occ.occurrence_id).unwrap();
-    assert!(trace.deferred_reasons.contains(&("example:await_request".to_string(), "ELIGIBILITY_FALSE".to_string())), "{:?}", trace.deferred_reasons);
+    assert!(trace.deferred_reasons.iter().any(|pair| pair == ("example:await_request", "ELIGIBILITY_FALSE")), "{:?}", trace.deferred_reasons);
 
     // The context says who; the world says whether they are there. A context naming someone the world does not
     // hold binds nothing and selects nothing, and the epoch says why.
@@ -773,7 +773,7 @@ fn declared_triggers_start_two_suits_from_the_world_and_their_conflict_is_arbitr
     // fulfilled; the key passes to the grave hearing, whose award is routed.
     let rep = step(&mut comp, &mut world, &mut dom, 4);
     assert_eq!(world.command_status(&op_petty).unwrap().status, Status::Completed);
-    assert_eq!(world.state().accounts["acct:court"].balance("example:sitting"), 0);
+    assert_eq!(world.state().balance("acct:court", "example:sitting"), 0);
     assert_eq!(occurrence(&dom, &petty, HEARING).outcome_id.as_deref(), Some("upheld"));
     assert!(dom.instances[&petty].assertions.values().any(|a| a.proposition == "example:awarded" && a.active));
     let petty_ob = dom.instances[&petty].obligations.values().next().unwrap();
@@ -836,7 +836,7 @@ fn beacon_world() -> World {
 }
 
 fn entity_attr(world: &World, entity: &str, key: &str) -> Option<Value> {
-    world.state().entities.get(entity)?.attrs.get(key).cloned()
+    world.state().attr(entity, key)
 }
 
 /// Development A: on `trigger_event`, asks the world for the content action `action_type` on `target` (no actor).

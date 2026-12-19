@@ -103,7 +103,7 @@ fn phase4_autonomous_loop_edict_oracle_animus() {
     world.step().unwrap();
     let receipt = world.command_status("eat:1").unwrap();
     assert_eq!(receipt.status, Status::Completed);
-    assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3);
+    assert_eq!(world.state().balance("acct:1", "example:food"), 3);
 
     // Step D: Deliver committed outcome back to ANIMUS -> hunger drops by 650 (800 -> 150)
     let epoch = kernel.fidelity.leases.current("person:1").unwrap().epoch;
@@ -158,11 +158,11 @@ fn at43_edict_world_adapter_integration() {
             self.0.state().rec("individuals", id).map(|r| r.get("status").and_then(Value::as_str) == Some("active"))
         }
         fn entity_attr(&self, id: &str, key: &str) -> Option<Value> {
-            self.0.state().entities.get(id)?.attrs.get(key).cloned()
+            self.0.state().attr(id, key)
         }
         fn entities_of_type(&self, etype: &str) -> Vec<String> {
             if etype == "individual" {
-                self.0.state().recs("individuals").map(|(k, _)| k.clone()).collect()
+                self.0.state().recs("individuals").map(|(k, _)| k.to_string()).collect()
             } else {
                 vec![]
             }
@@ -319,7 +319,7 @@ fn d30_edict_phase6_decision_hook_integration() {
 
     world.set_decision_hook(Box::new(OracleEdictHook { util: UtilityEvaluator::default() }));
     world.step().unwrap();
-    assert_eq!(world.state().accounts["acct:1"].balance("example:food"), 3);
+    assert_eq!(world.state().balance("acct:1", "example:food"), 3);
     world.check_invariants().unwrap();
 
     // NEXUS common protocol conformance on ORACLE

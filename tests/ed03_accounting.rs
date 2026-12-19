@@ -218,11 +218,11 @@ fn finish(world: &mut World, k: &mut AnimusKernel, op: &str, legs: Vec<Value>, b
 }
 
 fn balance(world: &World, acct: &str, r: &str) -> i64 {
-    world.state().accounts[acct].balance(r)
+    world.state().balance(acct, r)
 }
 
 fn total(world: &World, r: &str) -> i64 {
-    world.state().accounts.values().map(|a| a.balance(r)).sum()
+    world.state().accounts.iter().map(|a| world.state().balance(&world.state().name(a.id), r)).sum()
 }
 
 fn members_of(world: &World) -> BTreeSet<String> {
@@ -269,7 +269,7 @@ fn reconcile(world: &World, k: &AnimusKernel, totals: &BTreeMap<&str, i64>, at: 
         }
     }
     assert_eq!(members_of(world).len(), MEMBERS.len(), "{at}: members neither lost nor duplicated");
-    let debts: Vec<_> = world.state().recs("commitments").filter(|(id, _)| id.as_str() == "commitment:debt").collect();
+    let debts: Vec<_> = world.state().recs("commitments").filter(|(id, _)| *id == "commitment:debt").collect();
     assert_eq!(debts.len(), 1, "{at}");
     assert_eq!((debts[0].1.get("status"), debts[0].1.get("debtor")), (Some(&s("accepted")), Some(&s("person:2"))), "{at}: the commitment is open and still person:2's");
     assert_eq!(assignment_of(k, "person:1").len(), 1, "{at}: person:1's assignment, once");
